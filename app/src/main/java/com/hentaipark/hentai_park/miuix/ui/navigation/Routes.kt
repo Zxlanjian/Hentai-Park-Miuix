@@ -1,0 +1,50 @@
+package com.hentaipark.hentai_park.miuix.ui.navigation
+
+import kotlinx.serialization.Serializable
+import top.yukonga.miuix.kmp.nav.core.NavKey
+
+@Serializable
+sealed interface Route : NavKey {
+    @Serializable
+    data object Shell : Route
+
+    @Serializable
+    data class Detail(val sourceKey: String, val workId: String) : Route
+
+    @Serializable
+    data class Reader(
+        val sourceKey: String,
+        val workId: String,
+        val chapterId: String? = null,
+        val title: String = "",
+    ) : Route
+
+    @Serializable
+    data class SourceBrowse(val sourceKey: String) : Route
+
+    @Serializable
+    data class Search(
+        val sourceKey: String? = null,
+        val initialKeyword: String = "",
+        val filtersJson: String? = null,
+    ) : Route
+
+    @Serializable
+    data object Rankings : Route
+
+    @Serializable
+    data object Sites : Route
+
+    @Serializable
+    data object History : Route
+
+    @Serializable
+    data class SettingsDetail(val section: String) : Route
+}
+
+enum class MainTab(val title: String) {
+    DISCOVER("发现"),
+    SHELF("收藏"),
+    DOWNLOADS("下载"),
+    ME("我的"),
+}

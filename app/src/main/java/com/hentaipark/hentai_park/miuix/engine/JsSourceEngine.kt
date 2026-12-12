@@ -1,0 +1,654 @@
+package com.hentaipark.hentai_park.miuix.engine
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.util.Log
+import android.webkit.JavascriptInterface
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import com.hentaipark.hentai_park.miuix.model.AuthorSearchSpec
+import com.hentaipark.hentai_park.miuix.model.ChapterItem
+import com.hentaipark.hentai_park.miuix.model.CommentItem
+import com.hentaipark.hentai_park.miuix.model.FeedDef
+import com.hentaipark.hentai_park.miuix.model.FilterDef
+import com.hentaipark.hentai_park.miuix.model.OptionChoice
+import com.hentaipark.hentai_park.miuix.model.PageImage
+import com.hentaipark.hentai_park.miuix.model.RankingDef
+import com.hentaipark.hentai_park.miuix.model.SourceCapabilities
+import com.hentaipark.hentai_park.miuix.model.SourceManifest
+import com.hentaipark.hentai_park.miuix.model.TagGroup
+import com.hentaipark.hentai_park.miuix.model.TagRef
+import com.hentaipark.hentai_park.miuix.model.VideoSourceItem
+import com.hentaipark.hentai_park.miuix.model.WorkDetail
+import com.hentaipark.hentai_park.miuix.model.WorkItem
+import com.hentaipark.hentai_park.miuix.model.WorkPage
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+class JsSourceEngine(
+    private val context: Context,
+    private val httpService: HttpService,
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val runtimes = ConcurrentHashMap<String, SourceRuntime>()
+    private val loadMutex = Mutex()
+    private val runtimeJs: String by lazy {
+        context.assets.open("runtime/park_runtime.js").bufferedReader().use { it.readText() }
+    }
+    private val stateDir: File by lazy {
+        File(context.filesDir, "source_state").apply { mkdirs() }
+    }
+
+    private class SourceRuntime(
+        val key: String,
+        val webView: WebView,
+        val pendingCalls: ConcurrentHashMap<String, CompletableDeferred<JsonElement>>,
+        var manifest: SourceManifest,
+    )
+
+    suspend fun ensureLoaded(key: String, scriptPath: String): SourceManifest {
+        runtimes[key]?.let { return it.manifest }
+        return loadMutex.withLock {
+            runtimes[key]?.let { return@withLock it.manifest }
+            val scriptCode = withContext(Dispatchers.IO) {
+                context.assets.open("sources/$scriptPath").bufferedReader().use { it.readText() }
+            }
+            val runtime = createRuntime(key, scriptCode)
+            runtimes[key] = runtime
+            runtime.manifest
+        }
+    }
+
+    suspend fun invoke(
+        key: String,
+        scriptPath: String,
+        methodPath: String,
+        args: List<JsonElement> = emptyList(),
+    ): JsonElement {
+        ensureLoaded(key, scriptPath)
+        val runtime = runtimes[key] ?: error("Source runtime missing: $key")
+        val callId = UUID.randomUUID().toString()
+        val deferred = CompletableDeferred<JsonElement>()
+        runtime.pendingCalls[callId] = deferred
+
+        val argsJson = JsonArray(args).toString()
+        val invocationId = UUID.randomUUID().toString().take(8)
+        val js = """
+            (function() {
+                var cid = ${JsonPrimitive(callId)};
+                Promise.resolve().then(function() {
+                    return Park.invoke(${JsonPrimitive(key)}, ${JsonPrimitive(methodPath)}, $argsJson, ${JsonPrimitive(invocationId)});
+                }).then(function(res) {
+                    if (window.__AndroidHost && window.__AndroidHost.onCallResult) {
+                        window.__AndroidHost.onCallResult(cid, JSON.stringify(res || { ok: false, error: { message: 'empty' } }));
+                    }
+                }).catch(function(err) {
+                    if (window.__AndroidHost && window.__AndroidHost.onCallResult) {
+                        window.__AndroidHost.onCallResult(cid, JSON.stringify({ ok: false, error: { code: 'PARSE', message: String(err && err.message || err) } }));
+                    }
+                });
+            })();
+        """.trimIndent()
+
+        withContext(Dispatchers.Main.immediate) {
+            runtime.webView.evaluateJavascript(js, null)
+        }
+
+        val envelope = withTimeout(35_000) { deferred.await() }.jsonObject
+        val ok = envelope["ok"]?.jsonPrimitive?.booleanOrNull ?: false
+        if (!ok) {
+            val errObj = envelope["error"] as? JsonObject
+            val code = errObj?.get("code")?.jsonPrimitive?.content ?: "ERROR"
+            val msg = errObj?.get("message")?.jsonPrimitive?.content ?: "Plugin call failed"
+            throw IllegalStateException("[$code] $msg")
+        }
+        return envelope["value"] ?: JsonNull
+    }
+
+    suspend fun loadFeed(
+        key: String,
+        scriptPath: String,
+        feedKey: String?,
+        page: Int = 1,
+        cursor: String? = null,
+    ): WorkPage {
+        val manifest = ensureLoaded(key, scriptPath)
+        val effectiveFeed = feedKey ?: manifest.defaultFeed ?: manifest.feeds.firstOrNull()?.key ?: "latest"
+        val req = buildJsonObject {
+            put("page", JsonPrimitive(page))
+            if (!cursor.isNullOrBlank()) put("cursor", JsonPrimitive(cursor))
+        }
+        val value = invoke(key, scriptPath, "feed", listOf(JsonPrimitive(effectiveFeed), req))
+        return parseWorkPage(value, key, manifest.imageHeaders, page)
+    }
+
+    suspend fun search(
+        key: String,
+        scriptPath: String,
+        keyword: String,
+        page: Int = 1,
+        cursor: String? = null,
+        filters: JsonObject? = null,
+    ): WorkPage {
+        val manifest = ensureLoaded(key, scriptPath)
+        val req = buildJsonObject {
+            put("keyword", JsonPrimitive(keyword))
+            put("page", JsonPrimitive(page))
+            if (!cursor.isNullOrBlank()) put("cursor", JsonPrimitive(cursor))
+            if (filters != null) put("filters", filters)
+        }
+        val value = invoke(key, scriptPath, "search", listOf(req))
+        return parseWorkPage(value, key, manifest.imageHeaders, page)
+    }
+
+    suspend fun detail(key: String, scriptPath: String, workId: String): WorkDetail {
+        val manifest = ensureLoaded(key, scriptPath)
+        val value = invoke(key, scriptPath, "detail", listOf(JsonPrimitive(workId)))
+        return parseWorkDetail(value.jsonObject, key, manifest.imageHeaders)
+    }
+
+    suspend fun chapter(key: String, scriptPath: String, workId: String, chapterId: String?): List<PageImage> {
+        val manifest = ensureLoaded(key, scriptPath)
+        val args = if (chapterId != null && chapterId != workId) {
+            listOf(JsonPrimitive(workId), JsonPrimitive(chapterId))
+        } else {
+            listOf(JsonPrimitive(chapterId ?: workId))
+        }
+        val value = invoke(key, scriptPath, "chapter", args).jsonObject
+        val pagesArr = value["pages"] as? JsonArray ?: return emptyList()
+        return pagesArr.mapNotNull { elem ->
+            val obj = elem as? JsonObject ?: return@mapNotNull null
+            val url = obj["url"]?.jsonPrimitive?.content ?: return@mapNotNull null
+            val hdrs = parseHeadersMap(obj["headers"]) + manifest.imageHeaders
+            PageImage(
+                url = url,
+                fallbacks = (obj["fallbacks"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.content } ?: emptyList(),
+                headers = hdrs,
+                width = obj["width"]?.jsonPrimitive?.intOrNull,
+                height = obj["height"]?.jsonPrimitive?.intOrNull,
+            )
+        }
+    }
+
+    suspend fun comments(key: String, scriptPath: String, workId: String, page: Int = 1): List<CommentItem> {
+        val req = buildJsonObject { put("page", JsonPrimitive(page)) }
+        val value = invoke(key, scriptPath, "comments", listOf(JsonPrimitive(workId), req))
+        val items = when (value) {
+            is JsonArray -> value
+            is JsonObject -> (value["items"] as? JsonArray) ?: (value["comments"] as? JsonArray) ?: JsonArray(emptyList())
+            else -> JsonArray(emptyList())
+        }
+        return items.mapNotNull { elem ->
+            val obj = elem as? JsonObject ?: return@mapNotNull null
+            CommentItem(
+                id = obj["id"]?.jsonPrimitive?.content ?: "",
+                author = obj["author"]?.jsonPrimitive?.content ?: obj["username"]?.jsonPrimitive?.content ?: "匿名",
+                avatar = obj["avatar"]?.jsonPrimitive?.content,
+                content = obj["content"]?.jsonPrimitive?.content ?: obj["text"]?.jsonPrimitive?.content ?: "",
+                time = obj["time"]?.jsonPrimitive?.content ?: obj["createdAt"]?.jsonPrimitive?.content,
+                likes = obj["likes"]?.jsonPrimitive?.intOrNull,
+            )
+        }
+    }
+
+    suspend fun videos(key: String, scriptPath: String, id: String): List<VideoSourceItem> {
+        val manifest = ensureLoaded(key, scriptPath)
+        val value = invoke(key, scriptPath, "videos", listOf(JsonPrimitive(id)))
+        val arr = (value as? JsonArray) ?: ((value as? JsonObject)?.get("sources") as? JsonArray) ?: JsonArray(emptyList())
+        return arr.mapNotNull { elem ->
+            val obj = elem as? JsonObject ?: return@mapNotNull null
+            val url = obj["url"]?.jsonPrimitive?.content ?: return@mapNotNull null
+            VideoSourceItem(
+                quality = obj["quality"]?.jsonPrimitive?.content ?: "",
+                label = obj["label"]?.jsonPrimitive?.content ?: obj["quality"]?.jsonPrimitive?.content ?: "默认",
+                url = url,
+                format = obj["format"]?.jsonPrimitive?.content,
+                headers = parseHeadersMap(obj["headers"]) + manifest.imageHeaders,
+                preferred = obj["preferred"]?.jsonPrimitive?.booleanOrNull ?: false,
+            )
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private suspend fun createRuntime(key: String, scriptCode: String): SourceRuntime = withContext(Dispatchers.Main.immediate) {
+        val pendingCalls = ConcurrentHashMap<String, CompletableDeferred<JsonElement>>()
+        val readyDeferred = CompletableDeferred<JsonObject>()
+        val webView = WebView(context)
+        val settings = webView.settings
+        settings.javaScriptEnabled = true
+        settings.domStorageEnabled = false
+        settings.databaseEnabled = false
+        settings.blockNetworkImage = true
+        settings.blockNetworkLoads = true
+        settings.cacheMode = WebSettings.LOAD_NO_CACHE
+
+        val bridge = object {
+            @JavascriptInterface
+            fun onCallResult(callId: String, payloadJson: String) {
+                val parsed = runCatching { json.parseToJsonElement(payloadJson) }
+                    .getOrElse { buildJsonObject { put("ok", JsonPrimitive(false)) } }
+                pendingCalls.remove(callId)?.complete(parsed)
+            }
+
+            @JavascriptInterface
+            fun onNativeBridge(callId: String, handler: String, payloadJson: String) {
+                scope.launch(Dispatchers.IO) {
+                    val resultJson = try {
+                        val payload = runCatching { json.parseToJsonElement(payloadJson) }.getOrNull()
+                        val res: JsonElement = when (handler) {
+                            "park_request", "park_chat_request" -> {
+                                val obj = payload?.jsonObject ?: buildJsonObject {}
+                                httpService.sourceRequest(key, obj)
+                            }
+                            "park_crypto" -> {
+                                val obj = payload?.jsonObject
+                                val op = obj?.get("op")?.jsonPrimitive?.content ?: ""
+                                CryptoBridge.handle(op, obj?.get("args"))
+                            }
+                            "park_cookies" -> {
+                                val obj = payload?.jsonObject
+                                val op = obj?.get("op")?.jsonPrimitive?.content ?: "get"
+                                val args = obj?.get("args") as? JsonObject
+                                val urlStr = args?.get("url")?.jsonPrimitive?.content ?: ""
+                                when (op) {
+                                    "get" -> JsonPrimitive(httpService.cookieJar.getHeader(key, urlStr))
+                                    "clear" -> {
+                                        httpService.cookieJar.clear(key, urlStr.ifBlank { null })
+                                        JsonPrimitive(true)
+                                    }
+                                    "set" -> {
+                                        val httpUrl = urlStr.toHttpUrlOrNull()
+                                        val cookiesVal = args?.get("cookies")
+                                        if (httpUrl != null && cookiesVal is JsonArray) {
+                                            val parsed = cookiesVal.mapNotNull { c ->
+                                                val s = c.jsonPrimitive.content
+                                                okhttp3.Cookie.parse(httpUrl, s)
+                                            }
+                                            httpService.cookieJar.saveCookies(key, httpUrl, parsed)
+                                        }
+                                        JsonPrimitive(true)
+                                    }
+                                    else -> JsonNull
+                                }
+                            }
+                            "park_persist" -> {
+                                val obj = payload?.jsonObject
+                                val data = obj?.get("data")
+                                if (data != null) {
+                                    File(stateDir, "$key.json").writeText(data.toString())
+                                }
+                                JsonPrimitive(true)
+                            }
+                            "park_log" -> {
+                                Log.d("ParkSource[$key]", payloadJson.take(300))
+                                JsonNull
+                            }
+                            else -> JsonNull
+                        }
+                        buildJsonObject { put("__value", res) }.toString()
+                    } catch (t: Throwable) {
+                        buildJsonObject {
+                            put("__error", buildJsonObject {
+                                put("message", JsonPrimitive(t.message ?: t.toString()))
+                            })
+                        }.toString()
+                    }
+                    withContext(Dispatchers.Main.immediate) {
+                        webView.evaluateJavascript(
+                            "window.__resolveNative(${JsonPrimitive(callId)}, ${JsonPrimitive(resultJson)});",
+                            null,
+                        )
+                    }
+                }
+            }
+
+            @JavascriptInterface
+            fun onSetupReady(manifestJson: String) {
+                runCatching { json.parseToJsonElement(manifestJson).jsonObject }
+                    .onSuccess { readyDeferred.complete(it) }
+                    .onFailure { readyDeferred.completeExceptionally(it) }
+            }
+        }
+
+        webView.addJavascriptInterface(bridge, "__AndroidHost")
+
+        val bootstrap = """
+            (function() {
+                var nativeWaiters = {};
+                window.__resolveNative = function(id, jsonStr) {
+                    var w = nativeWaiters[id];
+                    if (!w) return;
+                    delete nativeWaiters[id];
+                    try {
+                        var parsed = JSON.parse(jsonStr);
+                        if (parsed && parsed.__error) {
+                            w.reject(new Error(parsed.__error.message || 'native error'));
+                        } else {
+                            w.resolve(parsed ? parsed.__value : null);
+                        }
+                    } catch (e) {
+                        w.reject(e);
+                    }
+                };
+                function callNative(handler, payload) {
+                    return new Promise(function(resolve, reject) {
+                        var id = 'n_' + Math.random().toString(36).slice(2) + '_' + Date.now();
+                        nativeWaiters[id] = { resolve: resolve, reject: reject };
+                        window.__AndroidHost.onNativeBridge(id, handler, JSON.stringify(payload || {}));
+                    });
+                }
+                window.Park = window.Park || {};
+                window.Park.__native = {
+                    request: function(o) { return callNative('park_request', o); },
+                    chatRequest: function(o) { return callNative('park_chat_request', o); },
+                    crypto: function(op, args) { return callNative('park_crypto', { op: op, args: args }); },
+                    cookies: function(op, args) { return callNative('park_cookies', { op: op, args: args }); },
+                    persist: function(k, data, flush) { return callNative('park_persist', { key: k, data: data, flush: !!flush }); },
+                    log: function(k, level, message) {
+                        try { window.__AndroidHost.onNativeBridge('', 'park_log', JSON.stringify({ key: k, level: level, message: message })); } catch(_) {}
+                    }
+                };
+            })();
+        """.trimIndent()
+
+        val savedState = withContext(Dispatchers.IO) {
+            val f = File(stateDir, "$key.json")
+            if (f.exists()) runCatching { f.readText() }.getOrElse { "{}" } else "{}"
+        }
+
+        val originUrl = "https://${key.replace('_', '-')}.source.park.invalid/"
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = true
+
+            override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                val u = request?.url?.toString() ?: return null
+                if (u == originUrl) return null
+                return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                val setupScript = """
+                    $bootstrap
+                    $runtimeJs
+                    $scriptCode
+                    (function() {
+                        var pending = Park.__pending;
+                        var sourceKey = (pending && pending.key) || ${JsonPrimitive(key)};
+                        var savedState = $savedState;
+                        Promise.resolve().then(function() {
+                            return Park.setup(sourceKey, savedState || {}, { waitForInit: false });
+                        }).then(function(manifest) {
+                            window.__AndroidHost.onSetupReady(JSON.stringify(manifest || { key: sourceKey, name: sourceKey }));
+                        }).catch(function(err) {
+                            window.__AndroidHost.onSetupReady(JSON.stringify({ key: sourceKey, name: sourceKey, _error: String(err) }));
+                        });
+                    })();
+                """.trimIndent()
+                webView.evaluateJavascript(setupScript, null)
+            }
+        }
+
+        val html = """<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; connect-src 'none'; img-src 'none';"></head><body></body></html>"""
+        webView.loadDataWithBaseURL(originUrl, html, "text/html", "utf-8", null)
+
+        val manifestJson = withTimeout(15_000) { readyDeferred.await() }
+        val manifest = parseManifest(manifestJson, key)
+        SourceRuntime(key, webView, pendingCalls, manifest)
+    }
+
+    private fun parseManifest(obj: JsonObject, fallbackKey: String): SourceManifest {
+        val feeds = (obj["feeds"] as? JsonArray)?.mapNotNull { el ->
+            val f = el as? JsonObject ?: return@mapNotNull null
+            FeedDef(
+                key = f["key"]?.jsonPrimitive?.content ?: return@mapNotNull null,
+                name = f["name"]?.jsonPrimitive?.content ?: "",
+                subtitle = f["subtitle"]?.jsonPrimitive?.content,
+            )
+        } ?: emptyList()
+
+        val rankings = (obj["rankings"] as? JsonArray)?.mapNotNull { el ->
+            val r = el as? JsonObject ?: return@mapNotNull null
+            RankingDef(
+                key = r["key"]?.jsonPrimitive?.content ?: return@mapNotNull null,
+                name = r["name"]?.jsonPrimitive?.content ?: "",
+            )
+        } ?: emptyList()
+
+        val filters = (obj["searchFilters"] as? JsonArray)?.mapNotNull { el ->
+            val f = el as? JsonObject ?: return@mapNotNull null
+            val opts = (f["options"] as? JsonArray)?.mapNotNull { o ->
+                val oo = o as? JsonObject ?: return@mapNotNull null
+                OptionChoice(
+                    value = oo["value"]?.jsonPrimitive?.content ?: return@mapNotNull null,
+                    label = oo["label"]?.jsonPrimitive?.content ?: "",
+                )
+            } ?: emptyList()
+            FilterDef(
+                key = f["key"]?.jsonPrimitive?.content ?: return@mapNotNull null,
+                name = f["name"]?.jsonPrimitive?.content ?: "",
+                type = f["type"]?.jsonPrimitive?.content ?: "select",
+                defaultValue = f["defaultValue"]?.jsonPrimitive?.content,
+                options = opts,
+            )
+        } ?: emptyList()
+
+        val capsObj = obj["capabilities"] as? JsonObject
+        val caps = SourceCapabilities(
+            search = capsObj?.get("search")?.jsonPrimitive?.booleanOrNull ?: false,
+            detail = capsObj?.get("detail")?.jsonPrimitive?.booleanOrNull ?: false,
+            chapter = capsObj?.get("chapter")?.jsonPrimitive?.booleanOrNull ?: false,
+            videos = capsObj?.get("videos")?.jsonPrimitive?.booleanOrNull ?: false,
+            webVideo = capsObj?.get("webVideo")?.jsonPrimitive?.booleanOrNull ?: false,
+            textChapter = capsObj?.get("textChapter")?.jsonPrimitive?.booleanOrNull ?: false,
+            comments = capsObj?.get("comments")?.jsonPrimitive?.booleanOrNull ?: false,
+            related = capsObj?.get("related")?.jsonPrimitive?.booleanOrNull ?: false,
+            thumbnails = capsObj?.get("thumbnails")?.jsonPrimitive?.booleanOrNull ?: false,
+            searchSuggestions = capsObj?.get("searchSuggestions")?.jsonPrimitive?.booleanOrNull ?: false,
+            rankings = capsObj?.get("rankings")?.jsonPrimitive?.booleanOrNull ?: rankings.isNotEmpty(),
+            random = capsObj?.get("random")?.jsonPrimitive?.booleanOrNull ?: false,
+            interaction = capsObj?.get("interaction")?.jsonPrimitive?.booleanOrNull ?: false,
+            subscription = capsObj?.get("subscription")?.jsonPrimitive?.booleanOrNull ?: false,
+        )
+
+        return SourceManifest(
+            key = obj["key"]?.jsonPrimitive?.content ?: fallbackKey,
+            name = obj["name"]?.jsonPrimitive?.content ?: fallbackKey,
+            version = obj["version"]?.jsonPrimitive?.content ?: "0.0.1",
+            type = obj["type"]?.jsonPrimitive?.content ?: "comic",
+            category = obj["category"]?.jsonPrimitive?.content ?: "other",
+            color = obj["color"]?.jsonPrimitive?.content,
+            description = obj["description"]?.jsonPrimitive?.content ?: "",
+            homepage = obj["homepage"]?.jsonPrimitive?.content,
+            domains = (obj["domains"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.content } ?: emptyList(),
+            language = obj["language"]?.jsonPrimitive?.content,
+            defaultFeed = obj["defaultFeed"]?.jsonPrimitive?.content,
+            feeds = feeds,
+            rankings = rankings,
+            searchHint = obj["searchHint"]?.jsonPrimitive?.content,
+            searchFilters = filters,
+            capabilities = caps,
+            imageHeaders = parseHeadersMap(obj["imageHeaders"]),
+            metadataOnly = obj["metadataOnly"]?.jsonPrimitive?.booleanOrNull ?: false,
+        )
+    }
+
+    private fun parseWorkPage(elem: JsonElement, sourceKey: String, headers: Map<String, String>, reqPage: Int): WorkPage {
+        val obj = elem as? JsonObject ?: return WorkPage()
+        val rawItems = mutableListOf<JsonObject>()
+        (obj["items"] as? JsonArray)?.forEach { (it as? JsonObject)?.let(rawItems::add) }
+        if (rawItems.isEmpty()) {
+            (obj["sections"] as? JsonArray)?.forEach { sec ->
+                ((sec as? JsonObject)?.get("items") as? JsonArray)?.forEach {
+                    (it as? JsonObject)?.let(rawItems::add)
+                }
+            }
+        }
+        val items = rawItems.mapNotNull { parseWorkItem(it, sourceKey, headers) }
+        return WorkPage(
+            items = items,
+            page = obj["page"]?.jsonPrimitive?.intOrNull ?: reqPage,
+            totalPages = obj["totalPages"]?.jsonPrimitive?.intOrNull,
+            hasNext = obj["hasNext"]?.jsonPrimitive?.booleanOrNull ?: false,
+            cursor = obj["cursor"]?.jsonPrimitive?.content,
+        )
+    }
+
+    private fun parseWorkItem(obj: JsonObject, sourceKey: String, headers: Map<String, String>): WorkItem? {
+        val id = obj["id"]?.jsonPrimitive?.content ?: return null
+        val title = obj["title"]?.jsonPrimitive?.content ?: id
+        return WorkItem(
+            sourceKey = sourceKey,
+            id = id,
+            title = title,
+            subtitle = obj["subtitle"]?.jsonPrimitive?.content,
+            cover = obj["cover"]?.jsonPrimitive?.content,
+            coverAspect = obj["coverAspect"]?.jsonPrimitive?.doubleOrNull ?: 0.72,
+            pages = obj["pages"]?.jsonPrimitive?.intOrNull,
+            likes = obj["likes"]?.jsonPrimitive?.intOrNull,
+            views = obj["views"]?.jsonPrimitive?.intOrNull,
+            language = obj["language"]?.jsonPrimitive?.content,
+            category = obj["category"]?.jsonPrimitive?.content,
+            badge = obj["badge"]?.jsonPrimitive?.content,
+            duration = obj["duration"]?.jsonPrimitive?.content,
+            uploaded = obj["uploaded"]?.jsonPrimitive?.content,
+            authors = parseStringList(obj["authors"]),
+            tags = parseStringList(obj["tags"]),
+            mediaKind = obj["mediaKind"]?.jsonPrimitive?.content,
+            imageHeaders = headers,
+        )
+    }
+
+    private fun parseWorkDetail(obj: JsonObject, sourceKey: String, headers: Map<String, String>): WorkDetail {
+        val id = obj["id"]?.jsonPrimitive?.content ?: ""
+        val authors = parseStringList(obj["authors"])
+        val authorSearchObj = obj["authorSearch"] as? JsonObject
+        val authorSearch = authorSearchObj?.let {
+            AuthorSearchSpec(
+                keyword = it["keyword"]?.jsonPrimitive?.content ?: "",
+                filters = it["filters"] as? JsonObject,
+                url = it["url"]?.jsonPrimitive?.content,
+            )
+        }
+        val tagGroups = (obj["tags"] as? JsonArray)?.mapNotNull { el ->
+            val g = el as? JsonObject ?: return@mapNotNull null
+            val tags = (g["tags"] as? JsonArray)?.mapNotNull { t ->
+                when (t) {
+                    is JsonPrimitive -> TagRef(name = t.content)
+                    is JsonObject -> TagRef(
+                        name = t["name"]?.jsonPrimitive?.content ?: return@mapNotNull null,
+                        keyword = t["keyword"]?.jsonPrimitive?.content ?: t["name"]?.jsonPrimitive?.content ?: "",
+                        count = t["count"]?.jsonPrimitive?.content,
+                        searchTerm = t["searchTerm"]?.jsonPrimitive?.content,
+                        filters = t["filters"] as? JsonObject,
+                    )
+                    else -> null
+                }
+            } ?: emptyList()
+            TagGroup(
+                namespace = g["namespace"]?.jsonPrimitive?.content ?: "",
+                label = g["label"]?.jsonPrimitive?.content ?: g["namespace"]?.jsonPrimitive?.content ?: "",
+                tags = tags,
+            )
+        } ?: emptyList()
+
+        val chapters = (obj["chapters"] as? JsonArray)?.mapNotNull { el ->
+            val c = el as? JsonObject ?: return@mapNotNull null
+            ChapterItem(
+                id = c["id"]?.jsonPrimitive?.content ?: return@mapNotNull null,
+                title = c["title"]?.jsonPrimitive?.content ?: "",
+                subtitle = c["subtitle"]?.jsonPrimitive?.content,
+                uploaded = c["uploaded"]?.jsonPrimitive?.content,
+                duration = c["duration"]?.jsonPrimitive?.content,
+            )
+        } ?: emptyList()
+
+        val thumbs = (obj["thumbnails"] as? JsonArray)?.mapNotNull { el ->
+            when (el) {
+                is JsonPrimitive -> el.content
+                is JsonObject -> el["url"]?.jsonPrimitive?.content
+                else -> null
+            }
+        } ?: emptyList()
+
+        val related = (obj["related"] as? JsonArray)?.mapNotNull {
+            (it as? JsonObject)?.let { itemObj -> parseWorkItem(itemObj, sourceKey, headers) }
+        } ?: emptyList()
+
+        return WorkDetail(
+            sourceKey = sourceKey,
+            id = id,
+            title = obj["title"]?.jsonPrimitive?.content ?: id,
+            subtitle = obj["subtitle"]?.jsonPrimitive?.content,
+            cover = obj["cover"]?.jsonPrimitive?.content,
+            coverAspect = obj["coverAspect"]?.jsonPrimitive?.doubleOrNull ?: 0.72,
+            url = obj["url"]?.jsonPrimitive?.content,
+            description = obj["description"]?.jsonPrimitive?.content,
+            category = obj["category"]?.jsonPrimitive?.content,
+            language = obj["language"]?.jsonPrimitive?.content,
+            pages = obj["pages"]?.jsonPrimitive?.intOrNull,
+            likes = obj["likes"]?.jsonPrimitive?.intOrNull,
+            views = obj["views"]?.jsonPrimitive?.intOrNull,
+            uploaded = obj["uploaded"]?.jsonPrimitive?.content,
+            size = obj["size"]?.jsonPrimitive?.content,
+            uploader = obj["uploader"]?.jsonPrimitive?.content,
+            duration = obj["duration"]?.jsonPrimitive?.content,
+            badge = obj["badge"]?.jsonPrimitive?.content,
+            authors = authors,
+            authorSearch = authorSearch,
+            tagGroups = tagGroups,
+            chapters = chapters,
+            singleChapterId = obj["singleChapterId"]?.jsonPrimitive?.content,
+            thumbnails = thumbs,
+            related = related,
+            commentsCount = obj["commentsCount"]?.jsonPrimitive?.intOrNull,
+            imageHeaders = headers,
+        )
+    }
+
+    private fun parseStringList(el: JsonElement?): List<String> {
+        val arr = el as? JsonArray ?: return emptyList()
+        return arr.mapNotNull {
+            when (it) {
+                is JsonPrimitive -> it.content
+                is JsonObject -> it["name"]?.jsonPrimitive?.content
+                else -> null
+            }
+        }
+    }
+
+    private fun parseHeadersMap(el: JsonElement?): Map<String, String> {
+        val obj = el as? JsonObject ?: return emptyMap()
+        return obj.mapNotNull { (k, v) ->
+            (v as? JsonPrimitive)?.content?.let { k to it }
+        }.toMap()
+    }
+}
