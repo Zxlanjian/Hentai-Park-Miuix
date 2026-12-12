@@ -286,71 +286,72 @@ fun WorkCoverTile(
     width: Dp? = null,
 ) {
     val aspect = item.coverAspect.toFloat().coerceIn(0.5f, 1.8f)
-    Column(
+    Box(
         modifier = modifier
             .then(if (width != null) Modifier.width(width) else Modifier.fillMaxWidth())
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick),
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(aspect)
-                .clip(RoundedCornerShape(12.dp)),
-        ) {
-            ParkCoverImage(
-                url = item.cover,
-                headers = item.imageHeaders,
-                contentDescription = item.title,
-                blurred = blurred,
-                modifier = Modifier.fillMaxSize(),
-            )
-            // Subtle bottom gradient for badge readability
-            if (!item.badge.isNullOrBlank() || item.pages != null || !item.duration.isNullOrBlank()) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(38.dp)
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.58f)),
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(aspect)
+                    .clip(RoundedCornerShape(12.dp)),
+            ) {
+                ParkCoverImage(
+                    url = item.cover,
+                    headers = item.imageHeaders,
+                    contentDescription = item.title,
+                    blurred = blurred,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                if (!item.badge.isNullOrBlank() || item.pages != null || !item.duration.isNullOrBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(38.dp)
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.58f)),
+                                ),
                             ),
-                        ),
-                )
+                    )
+                }
+                val metaText = item.badge
+                    ?: item.duration
+                    ?: item.pages?.let { "${it}P" }
+                if (!metaText.isNullOrBlank()) {
+                    Text(
+                        text = metaText,
+                        style = MiuixTheme.textStyles.footnote2,
+                        color = Color.White,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                    )
+                }
             }
-            val metaText = item.badge
-                ?: item.duration
-                ?: item.pages?.let { "${it}P" }
-            if (!metaText.isNullOrBlank()) {
-                Text(
-                    text = metaText,
-                    style = MiuixTheme.textStyles.footnote2,
-                    color = Color.White,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                )
-            }
-        }
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = item.title,
-            style = MiuixTheme.textStyles.body2,
-            color = MiuixTheme.colorScheme.onBackground,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        val sub = item.authors.firstOrNull() ?: item.subtitle
-        if (!sub.isNullOrBlank()) {
+            Spacer(Modifier.height(6.dp))
             Text(
-                text = sub,
-                style = MiuixTheme.textStyles.footnote1,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                maxLines = 1,
+                text = item.title,
+                style = MiuixTheme.textStyles.body2,
+                color = MiuixTheme.colorScheme.onBackground,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+            val sub = item.authors.firstOrNull() ?: item.subtitle
+            if (!sub.isNullOrBlank()) {
+                Text(
+                    text = sub,
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }

@@ -96,6 +96,7 @@ fun DownloadsScreen(
             ParkAdaptiveTopBar(
                 title = "下载",
                 largeTitle = "下载",
+                expandable = false,
                 backdrop = backdrop,
                 scrollBehavior = scrollBehavior,
                 isContentScrolled = isScrolled,

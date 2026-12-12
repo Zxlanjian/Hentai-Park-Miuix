@@ -21,6 +21,7 @@ import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.File
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Proxy
@@ -57,6 +58,53 @@ class PartitionCookieJar : CookieJar {
                 }
             }
         }
+        persistPartition(partition)
+    }
+
+    private var persistDir: File? = null
+    private val json = Json { ignoreUnknownKeys = true }
+
+    fun initStorage(dir: File) {
+        persistDir = dir.apply { mkdirs() }
+        dir.listFiles { f -> f.isFile && f.name.endsWith(".json") }?.forEach { file ->
+            val part = file.name.removeSuffix(".json")
+            runCatching {
+                val obj = json.parseToJsonElement(file.readText()).jsonObject
+                val hostMap = partitions.getOrPut(part) { ConcurrentHashMap() }
+                obj.forEach { (host, arrEl) ->
+                    val list = hostMap.getOrPut(host) { mutableListOf() }
+                    val dummyUrl = "https://$host/".toHttpUrlOrNull() ?: return@forEach
+                    (arrEl as? JsonArray)?.forEach { item ->
+                        val str = (item as? JsonPrimitive)?.content ?: return@forEach
+                        Cookie.parse(dummyUrl, str)?.let { c -> list.add(c) }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun persistPartition(partition: String) {
+        val dir = persistDir ?: return
+        val hostMap = partitions[partition]
+        val file = File(dir, "$partition.json")
+        if (hostMap == null || hostMap.isEmpty()) {
+            file.delete()
+            return
+        }
+        runCatching {
+            val now = System.currentTimeMillis()
+            val obj = buildJsonObject {
+                hostMap.forEach { (host, list) ->
+                    val valid = synchronized(list) {
+                        list.filter { it.expiresAt > now }.map { it.toString() }
+                    }
+                    if (valid.isNotEmpty()) {
+                        put(host, JsonArray(valid.map { JsonPrimitive(it) }))
+                    }
+                }
+            }
+            file.writeText(obj.toString())
+        }
     }
 
     fun loadCookies(partition: String, url: HttpUrl): List<Cookie> {
@@ -89,10 +137,12 @@ class PartitionCookieJar : CookieJar {
     fun clear(partition: String, urlString: String?) {
         if (urlString.isNullOrBlank()) {
             partitions.remove(partition)
+            persistPartition(partition)
             return
         }
         val url = urlString.toHttpUrlOrNull() ?: return
         partitions[partition]?.remove(url.host)
+        persistPartition(partition)
     }
 }
 

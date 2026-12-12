@@ -114,6 +114,7 @@ fun ShelfScreen(
             ParkAdaptiveTopBar(
                 title = "收藏",
                 largeTitle = "收藏",
+                expandable = false,
                 backdrop = backdrop,
                 scrollBehavior = scrollBehavior,
                 isContentScrolled = isScrolled,

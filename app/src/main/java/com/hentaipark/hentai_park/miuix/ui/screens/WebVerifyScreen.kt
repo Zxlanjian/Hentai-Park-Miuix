@@ -76,31 +76,83 @@ fun WebVerifyScreen(
                 val cookieUrl = manifest?.account?.cookieUrl?.takeIf { it.isNotBlank() } ?: currentUrl
                 val cm = CookieManager.getInstance()
                 cm.flush()
-                val rawCookieStr = cm.getCookie(cookieUrl)
-                    ?: cm.getCookie(targetUrl)
-                    ?: ""
+
+                // Collect cookies across currentUrl, cookieUrl, targetUrl, and declared domains (supports HttpOnly + subdomain cookies)
+                val urlsToCheck = buildList {
+                    add(cookieUrl)
+                    add(currentUrl)
+                    add(targetUrl)
+                    manifest?.domains?.forEach { dom ->
+                        val clean = dom.trim().removePrefix(".")
+                        if (clean.isNotEmpty()) {
+                            add("https://$clean/")
+                            add("https://www.$clean/")
+                        }
+                    }
+                }.distinct()
+
                 val values = mutableMapOf<String, String>()
-                rawCookieStr.split(";").forEach { part ->
-                    val idx = part.indexOf('=')
-                    if (idx > 0) {
-                        val k = part.substring(0, idx).trim()
-                        val v = part.substring(idx + 1).trim()
-                        if (k.isNotEmpty()) values[k] = v
+                for (u in urlsToCheck) {
+                    val raw = cm.getCookie(u) ?: continue
+                    val parsedList = mutableListOf<Cookie>()
+                    val httpU = u.toHttpUrlOrNull()
+                    raw.split(";").forEach { part ->
+                        val idx = part.indexOf('=')
+                        if (idx > 0) {
+                            val k = part.substring(0, idx).trim()
+                            val v = part.substring(idx + 1).trim()
+                            if (k.isNotEmpty()) {
+                                values[k] = v
+                                if (httpU != null) {
+                                    Cookie.parse(httpU, "$k=$v; Path=/")?.let(parsedList::add)
+                                }
+                            }
+                        }
+                    }
+                    if (httpU != null && parsedList.isNotEmpty()) {
+                        container.httpService.cookieJar.saveCookies(sourceKey, httpU, parsedList)
                     }
                 }
-                val httpUrl = cookieUrl.toHttpUrlOrNull()
-                if (httpUrl != null && values.isNotEmpty()) {
-                    val okCookies = values.entries.mapNotNull { (k, v) ->
-                        Cookie.parse(httpUrl, "$k=$v; Path=/")
+
+                // Ensure cookieUrl also gets the merged cookie map
+                val targetCookieHttpUrl = cookieUrl.toHttpUrlOrNull()
+                if (targetCookieHttpUrl != null && values.isNotEmpty()) {
+                    val merged = values.entries.mapNotNull { (k, v) ->
+                        Cookie.parse(targetCookieHttpUrl, "$k=$v; Path=/")
                     }
-                    container.httpService.cookieJar.saveCookies(sourceKey, httpUrl, okCookies)
+                    container.httpService.cookieJar.saveCookies(sourceKey, targetCookieHttpUrl, merged)
                 }
+
+                // Read declared localStorageKeys from WebView if needed
+                val lsKeys = manifest?.account?.localStorageKeys.orEmpty()
+                if (lsKeys.isNotEmpty() && wv != null) {
+                    val lsMap = kotlinx.coroutines.suspendCancellableCoroutine<Map<String, String>> { cont ->
+                        val keysJson = lsKeys.joinToString(",") { "\"$it\"" }
+                        wv.evaluateJavascript(
+                            "(function(){var ks=[$keysJson],out={};ks.forEach(function(k){try{var v=localStorage.getItem(k);if(v)out[k]=v;}catch(_){}});return JSON.stringify(out);})();",
+                        ) { raw ->
+                            val map = runCatching {
+                                val cleaned = raw?.removeSurrounding("\"")?.replace("\\\"", "\"")?.replace("\\\\", "\\") ?: "{}"
+                                val obj = kotlinx.serialization.json.Json.parseToJsonElement(cleaned) as? kotlinx.serialization.json.JsonObject
+                                obj?.entries?.mapNotNull { (k, v) ->
+                                    (v as? kotlinx.serialization.json.JsonPrimitive)?.content?.let { k to it }
+                                }?.toMap() ?: emptyMap()
+                            }.getOrElse { emptyMap() }
+                            if (cont.isActive) cont.resume(map) {}
+                        }
+                    }
+                    values.putAll(lsMap)
+                }
+
                 wv?.settings?.userAgentString?.takeIf { it.isNotBlank() }?.let { ua ->
                     container.httpService.userAgent = ua
                 }
                 if (isLoginMode && entry != null) {
-                    if (values.isEmpty()) {
-                        error("未检测到登录 Cookie，请先完成网站登录后再点完成")
+                    val missingReq = manifest?.account?.requiredCookies.orEmpty()
+                        .filter { values[it].isNullOrBlank() }
+                    if (values.isEmpty() || missingReq.isNotEmpty()) {
+                        val hint = if (missingReq.isNotEmpty()) "缺少关键 Cookie: ${missingReq.joinToString()}" else "未检测到登录 Cookie"
+                        error("$hint，请先完成网站登录并跳转到主站后再点完成")
                     }
                     container.jsEngine.accountLogin(
                         entry.key,
@@ -175,7 +227,10 @@ fun WebVerifyScreen(
                             settings.loadWithOverviewMode = true
                             webViewClient = object : WebViewClient() {
                                 override fun onPageFinished(view: WebView?, url: String?) {
-                                    if (!url.isNullOrBlank()) currentUrl = url
+                                    if (!url.isNullOrBlank()) {
+                                        currentUrl = url
+                                        CookieManager.getInstance().flush()
+                                    }
                                 }
                             }
                             loadUrl(targetUrl)

@@ -42,6 +42,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
@@ -638,67 +639,79 @@ class JsSourceEngine(
         val items = rawItems.mapNotNull { parseWorkItem(it, sourceKey, headers) }
         return WorkPage(
             items = items,
-            page = obj["page"]?.jsonPrimitive?.intOrNull ?: reqPage,
-            totalPages = obj["totalPages"]?.jsonPrimitive?.intOrNull,
-            hasNext = obj["hasNext"]?.jsonPrimitive?.booleanOrNull ?: false,
-            cursor = obj["cursor"]?.jsonPrimitive?.content,
+            page = (obj["page"] as? JsonPrimitive)?.intOrNull ?: reqPage,
+            totalPages = (obj["totalPages"] as? JsonPrimitive)?.intOrNull,
+            hasNext = (obj["hasNext"] as? JsonPrimitive)?.booleanOrNull ?: false,
+            cursor = (obj["cursor"] as? JsonPrimitive)?.contentOrNull,
         )
     }
 
+    private val JsonElement?.strOrNull: String?
+        get() = (this as? JsonPrimitive)?.takeIf { it !is kotlinx.serialization.json.JsonNull }?.content
+
+    private val JsonElement?.intOrNullSafe: Int?
+        get() = (this as? JsonPrimitive)?.intOrNull
+
+    private val JsonElement?.doubleOrNullSafe: Double?
+        get() = (this as? JsonPrimitive)?.doubleOrNull
+
+    private val JsonElement?.boolOrNullSafe: Boolean?
+        get() = (this as? JsonPrimitive)?.booleanOrNull
+
     private fun parseWorkItem(obj: JsonObject, sourceKey: String, headers: Map<String, String>): WorkItem? {
-        val id = obj["id"]?.jsonPrimitive?.content ?: return null
-        val title = obj["title"]?.jsonPrimitive?.content ?: id
+        val id = obj["id"].strOrNull ?: return null
+        val title = obj["title"].strOrNull ?: id
         return WorkItem(
             sourceKey = sourceKey,
             id = id,
             title = title,
-            subtitle = obj["subtitle"]?.jsonPrimitive?.content,
-            cover = obj["cover"]?.jsonPrimitive?.content,
-            coverAspect = obj["coverAspect"]?.jsonPrimitive?.doubleOrNull ?: 0.72,
-            pages = obj["pages"]?.jsonPrimitive?.intOrNull,
-            likes = obj["likes"]?.jsonPrimitive?.intOrNull,
-            views = obj["views"]?.jsonPrimitive?.intOrNull,
-            language = obj["language"]?.jsonPrimitive?.content,
-            category = obj["category"]?.jsonPrimitive?.content,
-            badge = obj["badge"]?.jsonPrimitive?.content,
-            duration = obj["duration"]?.jsonPrimitive?.content,
-            uploaded = obj["uploaded"]?.jsonPrimitive?.content,
+            subtitle = obj["subtitle"].strOrNull,
+            cover = obj["cover"].strOrNull,
+            coverAspect = obj["coverAspect"].doubleOrNullSafe ?: 0.72,
+            pages = obj["pages"].intOrNullSafe,
+            likes = obj["likes"].intOrNullSafe,
+            views = obj["views"].intOrNullSafe,
+            language = obj["language"].strOrNull,
+            category = obj["category"].strOrNull,
+            badge = obj["badge"].strOrNull,
+            duration = obj["duration"].strOrNull,
+            uploaded = obj["uploaded"].strOrNull,
             authors = parseStringList(obj["authors"]),
             tags = parseStringList(obj["tags"]),
-            mediaKind = obj["mediaKind"]?.jsonPrimitive?.content,
+            mediaKind = obj["mediaKind"].strOrNull,
             imageHeaders = headers,
         )
     }
 
     private fun parseWorkDetail(obj: JsonObject, sourceKey: String, headers: Map<String, String>): WorkDetail {
-        val id = obj["id"]?.jsonPrimitive?.content ?: ""
+        val id = obj["id"].strOrNull ?: ""
         val authors = parseStringList(obj["authors"])
         val authorSearchObj = obj["authorSearch"] as? JsonObject
         val authorSearch = authorSearchObj?.let {
             AuthorSearchSpec(
-                keyword = it["keyword"]?.jsonPrimitive?.content ?: "",
+                keyword = it["keyword"].strOrNull ?: "",
                 filters = it["filters"] as? JsonObject,
-                url = it["url"]?.jsonPrimitive?.content,
+                url = it["url"].strOrNull,
             )
         }
         val tagGroups = (obj["tags"] as? JsonArray)?.mapNotNull { el ->
             val g = el as? JsonObject ?: return@mapNotNull null
             val tags = (g["tags"] as? JsonArray)?.mapNotNull { t ->
                 when (t) {
-                    is JsonPrimitive -> TagRef(name = t.content)
+                    is JsonPrimitive -> t.takeIf { it !is kotlinx.serialization.json.JsonNull }?.content?.let { TagRef(name = it) }
                     is JsonObject -> TagRef(
-                        name = t["name"]?.jsonPrimitive?.content ?: return@mapNotNull null,
-                        keyword = t["keyword"]?.jsonPrimitive?.content ?: t["name"]?.jsonPrimitive?.content ?: "",
-                        count = t["count"]?.jsonPrimitive?.content,
-                        searchTerm = t["searchTerm"]?.jsonPrimitive?.content,
+                        name = t["name"].strOrNull ?: return@mapNotNull null,
+                        keyword = t["keyword"].strOrNull ?: t["name"].strOrNull ?: "",
+                        count = t["count"].strOrNull,
+                        searchTerm = t["searchTerm"].strOrNull,
                         filters = t["filters"] as? JsonObject,
                     )
                     else -> null
                 }
             } ?: emptyList()
             TagGroup(
-                namespace = g["namespace"]?.jsonPrimitive?.content ?: "",
-                label = g["label"]?.jsonPrimitive?.content ?: g["namespace"]?.jsonPrimitive?.content ?: "",
+                namespace = g["namespace"].strOrNull ?: "",
+                label = g["label"].strOrNull ?: g["namespace"].strOrNull ?: "",
                 tags = tags,
             )
         } ?: emptyList()
@@ -706,18 +719,18 @@ class JsSourceEngine(
         val chapters = (obj["chapters"] as? JsonArray)?.mapNotNull { el ->
             val c = el as? JsonObject ?: return@mapNotNull null
             ChapterItem(
-                id = c["id"]?.jsonPrimitive?.content ?: return@mapNotNull null,
-                title = c["title"]?.jsonPrimitive?.content ?: "",
-                subtitle = c["subtitle"]?.jsonPrimitive?.content,
-                uploaded = c["uploaded"]?.jsonPrimitive?.content,
-                duration = c["duration"]?.jsonPrimitive?.content,
+                id = c["id"].strOrNull ?: return@mapNotNull null,
+                title = c["title"].strOrNull ?: "",
+                subtitle = c["subtitle"].strOrNull,
+                uploaded = c["uploaded"].strOrNull,
+                duration = c["duration"].strOrNull,
             )
         } ?: emptyList()
 
         val thumbs = (obj["thumbnails"] as? JsonArray)?.mapNotNull { el ->
             when (el) {
-                is JsonPrimitive -> el.content
-                is JsonObject -> el["url"]?.jsonPrimitive?.content
+                is JsonPrimitive -> el.takeIf { it !is kotlinx.serialization.json.JsonNull }?.content
+                is JsonObject -> el["url"].strOrNull
                 else -> null
             }
         } ?: emptyList()
@@ -729,30 +742,30 @@ class JsSourceEngine(
         return WorkDetail(
             sourceKey = sourceKey,
             id = id,
-            title = obj["title"]?.jsonPrimitive?.content ?: id,
-            subtitle = obj["subtitle"]?.jsonPrimitive?.content,
-            cover = obj["cover"]?.jsonPrimitive?.content,
-            coverAspect = obj["coverAspect"]?.jsonPrimitive?.doubleOrNull ?: 0.72,
-            url = obj["url"]?.jsonPrimitive?.content,
-            description = obj["description"]?.jsonPrimitive?.content,
-            category = obj["category"]?.jsonPrimitive?.content,
-            language = obj["language"]?.jsonPrimitive?.content,
-            pages = obj["pages"]?.jsonPrimitive?.intOrNull,
-            likes = obj["likes"]?.jsonPrimitive?.intOrNull,
-            views = obj["views"]?.jsonPrimitive?.intOrNull,
-            uploaded = obj["uploaded"]?.jsonPrimitive?.content,
-            size = obj["size"]?.jsonPrimitive?.content,
-            uploader = obj["uploader"]?.jsonPrimitive?.content,
-            duration = obj["duration"]?.jsonPrimitive?.content,
-            badge = obj["badge"]?.jsonPrimitive?.content,
+            title = obj["title"].strOrNull ?: id,
+            subtitle = obj["subtitle"].strOrNull,
+            cover = obj["cover"].strOrNull,
+            coverAspect = obj["coverAspect"].doubleOrNullSafe ?: 0.72,
+            url = obj["url"].strOrNull,
+            description = obj["description"].strOrNull,
+            category = obj["category"].strOrNull,
+            language = obj["language"].strOrNull,
+            pages = obj["pages"].intOrNullSafe,
+            likes = obj["likes"].intOrNullSafe,
+            views = obj["views"].intOrNullSafe,
+            uploaded = obj["uploaded"].strOrNull,
+            size = obj["size"].strOrNull,
+            uploader = obj["uploader"].strOrNull,
+            duration = obj["duration"].strOrNull,
+            badge = obj["badge"].strOrNull,
             authors = authors,
             authorSearch = authorSearch,
             tagGroups = tagGroups,
             chapters = chapters,
-            singleChapterId = obj["singleChapterId"]?.jsonPrimitive?.content,
+            singleChapterId = obj["singleChapterId"].strOrNull,
             thumbnails = thumbs,
             related = related,
-            commentsCount = obj["commentsCount"]?.jsonPrimitive?.intOrNull,
+            commentsCount = obj["commentsCount"].intOrNullSafe,
             imageHeaders = headers,
         )
     }
@@ -761,8 +774,8 @@ class JsSourceEngine(
         val arr = el as? JsonArray ?: return emptyList()
         return arr.mapNotNull {
             when (it) {
-                is JsonPrimitive -> it.content
-                is JsonObject -> it["name"]?.jsonPrimitive?.content
+                is JsonPrimitive -> it.contentOrNull
+                is JsonObject -> it["name"].strOrNull
                 else -> null
             }
         }
@@ -771,7 +784,7 @@ class JsSourceEngine(
     private fun parseHeadersMap(el: JsonElement?): Map<String, String> {
         val obj = el as? JsonObject ?: return emptyMap()
         return obj.mapNotNull { (k, v) ->
-            (v as? JsonPrimitive)?.content?.let { k to it }
+            (v as? JsonPrimitive)?.contentOrNull?.let { k to it }
         }.toMap()
     }
 }

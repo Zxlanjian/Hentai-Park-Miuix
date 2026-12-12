@@ -147,6 +147,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun ParkRoot(container: AppContainer) {
     val backStack = rememberNavBackStack<Route>(Route.Shell)
+    var accountRevision by remember { mutableIntStateOf(0) }
 
     fun pushUnique(route: Route) {
         if (backStack.lastOrNull() != route) {
@@ -227,6 +228,7 @@ private fun ParkRoot(container: AppContainer) {
                 SourceBrowseScreen(
                     sourceKey = route.sourceKey,
                     container = container,
+                    accountRevision = accountRevision,
                     onBack = { pop() },
                     onOpenSearch = { sk -> pushUnique(Route.Search(sk, "", null)) },
                     onOpenDetail = { sk, wid -> pushUnique(Route.Detail(sk, wid)) },
@@ -295,6 +297,7 @@ private fun ParkRoot(container: AppContainer) {
                 SourceSettingsScreen(
                     sourceKey = route.sourceKey,
                     container = container,
+                    accountRevision = accountRevision,
                     onBack = { pop() },
                     onOpenSource = { sk -> pushUnique(Route.SourceBrowse(sk)) },
                     onOpenWebLogin = { sk, url, isLogin -> pushUnique(Route.WebVerify(sk, url, isLogin)) },
@@ -307,7 +310,10 @@ private fun ParkRoot(container: AppContainer) {
                     targetUrl = route.url,
                     isLoginMode = route.isLogin,
                     container = container,
-                    onDone = { pop() },
+                    onDone = { success ->
+                        if (success) accountRevision++
+                        pop()
+                    },
                 )
             }
 

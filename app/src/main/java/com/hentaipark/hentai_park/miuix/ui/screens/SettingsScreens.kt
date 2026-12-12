@@ -143,6 +143,7 @@ fun SettingsScreen(
             ParkAdaptiveTopBar(
                 title = "我的",
                 largeTitle = "我的",
+                expandable = false,
                 backdrop = backdrop,
                 scrollBehavior = scrollBehavior,
                 isContentScrolled = isScrolled,

@@ -184,6 +184,7 @@ fun HomeScreen(
             ParkAdaptiveTopBar(
                 title = "发现",
                 largeTitle = "Hentai Park",
+                expandable = false,
                 backdrop = backdrop,
                 scrollBehavior = scrollBehavior,
                 isContentScrolled = isScrolled,
@@ -208,11 +209,11 @@ fun HomeScreen(
             .union(WindowInsets.displayCutout)
             .only(WindowInsetsSides.Horizontal),
     ) { innerPadding ->
-        val bottomPad = shellBottomPadding.calculateBottomPadding()
-        val combinedPadding = PaddingValues(
-            top = innerPadding.calculateTopPadding() + 8.dp,
-            bottom = bottomPad + 16.dp,
-        )
+    val bottomPad = shellBottomPadding.calculateBottomPadding()
+    val combinedPadding = PaddingValues(
+        top = innerPadding.calculateTopPadding() + 6.dp,
+        bottom = bottomPad + 20.dp,
+    )
 
         Box(
             modifier = Modifier
@@ -448,15 +449,25 @@ fun HomeScreen(
                                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                     if (selectedDomainKey == null && list.size > 1) {
                                         val isExp = expandedDomains[cat.key] == true
-                                        TextButton(
+                                        Text(
                                             text = if (isExp) "收起" else "展开 (${list.size})",
-                                            onClick = { expandedDomains[cat.key] = !isExp },
+                                            style = MiuixTheme.textStyles.footnote1,
+                                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(50))
+                                                .clickable { expandedDomains[cat.key] = !isExp }
+                                                .padding(horizontal = 8.dp, vertical = 4.dp),
                                         )
                                     }
                                     if (selectedDomainKey == null) {
-                                        TextButton(
-                                            text = "进入域",
-                                            onClick = { selectedDomainKey = cat.key },
+                                        Text(
+                                            text = "进入域 ›",
+                                            style = MiuixTheme.textStyles.footnote1,
+                                            color = MiuixTheme.colorScheme.primary,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(50))
+                                                .clickable { selectedDomainKey = cat.key }
+                                                .padding(horizontal = 8.dp, vertical = 4.dp),
                                         )
                                     }
                                 }
@@ -512,9 +523,14 @@ fun HomeScreen(
                                             )
                                             ParkTagPill(text = "v${src.version}")
                                         }
-                                        TextButton(
-                                            text = "进入",
-                                            onClick = { onOpenSource(src.key) },
+                                        Text(
+                                            text = "进入 ›",
+                                            style = MiuixTheme.textStyles.footnote1,
+                                            color = MiuixTheme.colorScheme.primary,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(50))
+                                                .clickable { onOpenSource(src.key) }
+                                                .padding(horizontal = 8.dp, vertical = 4.dp),
                                         )
                                     }
 

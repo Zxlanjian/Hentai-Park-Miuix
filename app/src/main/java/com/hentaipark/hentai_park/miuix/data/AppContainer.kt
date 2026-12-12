@@ -149,6 +149,7 @@ class AppContainer(private val context: Context) {
     val lastSourceCheck: StateFlow<SourceCheckResult?> = _lastSourceCheck.asStateFlow()
 
     suspend fun initialize() {
+        httpService.cookieJar.initStorage(File(dataDir, "cookies"))
         val loadedSettings = settingsStore.load()
         _settings.value = loadedSettings
         httpService.updateProxy(loadedSettings.proxy)

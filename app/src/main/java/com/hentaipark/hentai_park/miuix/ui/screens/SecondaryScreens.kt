@@ -275,6 +275,7 @@ fun SearchScreen(
 fun SourceBrowseScreen(
     sourceKey: String,
     container: AppContainer,
+    accountRevision: Int = 0,
     onBack: () -> Unit,
     onOpenSearch: (String) -> Unit,
     onOpenDetail: (String, String) -> Unit,
@@ -322,7 +323,7 @@ fun SourceBrowseScreen(
         }
     }
 
-    LaunchedEffect(sourceKey) {
+    LaunchedEffect(sourceKey, accountRevision) {
         load(null, 1)
     }
 

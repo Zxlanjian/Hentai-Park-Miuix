@@ -1148,6 +1148,7 @@ fun LogsScreen(
 fun SourceSettingsScreen(
     sourceKey: String,
     container: AppContainer,
+    accountRevision: Int = 0,
     onBack: () -> Unit,
     onOpenSource: (String) -> Unit,
     onOpenWebLogin: (sourceKey: String, url: String, isLogin: Boolean) -> Unit,
@@ -1164,7 +1165,7 @@ fun SourceSettingsScreen(
     var statusText by remember { mutableStateOf<String?>(null) }
     var showLoginDialog by remember { mutableStateOf(false) }
 
-    LaunchedEffect(sourceKey) {
+    LaunchedEffect(sourceKey, accountRevision) {
         plugin?.let { p ->
             runCatching {
                 val m = container.jsEngine.ensureLoaded(p.key, p.file.ifBlank { "${p.key}.js" })
