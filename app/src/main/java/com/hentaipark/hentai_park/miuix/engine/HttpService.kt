@@ -76,7 +76,20 @@ class PartitionCookieJar : CookieJar {
                     val dummyUrl = "https://$host/".toHttpUrlOrNull() ?: return@forEach
                     (arrEl as? JsonArray)?.forEach { item ->
                         val str = (item as? JsonPrimitive)?.content ?: return@forEach
-                        Cookie.parse(dummyUrl, str)?.let { c -> list.add(c) }
+                        Cookie.parse(dummyUrl, str)?.let { c ->
+                            // Session cookies (non-persistent in Set-Cookie) expire at end of system date; extend 30 days on reload if still saved
+                            val adjusted = if (!c.persistent) {
+                                Cookie.Builder()
+                                    .name(c.name)
+                                    .value(c.value)
+                                    .domain(c.domain)
+                                    .path(c.path)
+                                    .expiresAt(System.currentTimeMillis() + 30L * 86400_000L)
+                                    .apply { if (c.secure) secure(); if (c.httpOnly) httpOnly() }
+                                    .build()
+                            } else c
+                            list.add(adjusted)
+                        }
                     }
                 }
             }
@@ -96,7 +109,11 @@ class PartitionCookieJar : CookieJar {
             val obj = buildJsonObject {
                 hostMap.forEach { (host, list) ->
                     val valid = synchronized(list) {
-                        list.filter { it.expiresAt > now }.map { it.toString() }
+                        list.filter { it.expiresAt > now }.map { c ->
+                            // Ensure session cookies don't lose expiresAt=253402300799999 or get dropped
+                            if (c.persistent) c.toString()
+                            else "${c.name}=${c.value}; Domain=${c.domain}; Path=${c.path}; Max-Age=2592000"
+                        }
                     }
                     if (valid.isNotEmpty()) {
                         put(host, JsonArray(valid.map { JsonPrimitive(it) }))

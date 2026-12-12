@@ -355,7 +355,17 @@ class JsSourceEngine(
                                                     okhttp3.Cookie.parse(httpUrl, c.jsonPrimitive.content)
                                                 }
                                                 is JsonObject -> cookiesVal.entries.mapNotNull { (ck, cv) ->
-                                                    okhttp3.Cookie.parse(httpUrl, "$ck=${cv.jsonPrimitive.content}; Path=/")
+                                                    val domain = httpUrl.host.let { h ->
+                                                        val parts = h.split(".")
+                                                        if (parts.size >= 2) "${parts[parts.size - 2]}.${parts[parts.size - 1]}" else h
+                                                    }
+                                                    okhttp3.Cookie.Builder()
+                                                        .name(ck)
+                                                        .value(cv.jsonPrimitive.content)
+                                                        .domain(domain)
+                                                        .path("/")
+                                                        .expiresAt(System.currentTimeMillis() + 365L * 86400_000L)
+                                                        .build()
                                                 }
                                                 else -> emptyList()
                                             }

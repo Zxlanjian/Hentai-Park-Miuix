@@ -1,7 +1,10 @@
 package com.hentaipark.hentai_park.miuix.ui.screens
 
 import android.annotation.SuppressLint
+import android.os.Message
 import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.background
@@ -14,13 +17,17 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -31,15 +38,27 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.hentaipark.hentai_park.miuix.data.AppContainer
 import com.hentaipark.hentai_park.miuix.ui.components.ParkAdaptiveTopBar
+import com.hentaipark.hentai_park.miuix.ui.components.ParkBarIconButton
+import com.hentaipark.hentai_park.miuix.ui.theme.LocalGlassEnabled
 import com.hentaipark.hentai_park.miuix.ui.theme.rememberParkBackdrop
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.Cookie
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.LinearProgressIndicator
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.Refresh
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import kotlin.coroutines.resume
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -53,119 +72,203 @@ fun WebVerifyScreen(
     val entry = remember(sourceKey) { container.findSource(sourceKey) }
     val scope = rememberCoroutineScope()
     val backdrop = rememberParkBackdrop()
+    val glassActive = LocalGlassEnabled.current && backdrop != null
+
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var popupWebView by remember { mutableStateOf<WebView?>(null) }
     var currentUrl by remember { mutableStateOf(targetUrl) }
-    var statusMsg by remember { mutableStateOf<String?>(null) }
-    var submitting by remember { mutableStateOf(false) }
+    var pageProgress by remember { mutableFloatStateOf(0f) }
+    var isLoading by remember { mutableStateOf(true) }
+    var navGeneration by remember { mutableIntStateOf(0) }
+    var checking by remember { mutableStateOf(false) }
+    var completed by remember { mutableStateOf(false) }
+    var statusMsg by remember { mutableStateOf(if (isLoginMode) "请在页面中登录；看到账号或主页后将自动识别，也可点「完成」" else "完成站点验证后请点击右上角「完成」") }
+    var isErrorBanner by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         onDispose {
+            popupWebView?.destroy()
             webViewRef?.destroy()
         }
     }
 
-    fun finishAndImport() {
-        if (submitting) return
-        submitting = true
-        val wv = webViewRef
-        scope.launch {
-            runCatching {
-                val manifest = entry?.let {
-                    container.jsEngine.ensureLoaded(it.key, it.file.ifBlank { "${it.key}.js" })
-                }
-                val cookieUrl = manifest?.account?.cookieUrl?.takeIf { it.isNotBlank() } ?: currentUrl
-                val cm = CookieManager.getInstance()
-                cm.flush()
+    fun allowedSourceHost(url: String?, declaredDomains: List<String>): Boolean {
+        if (url.isNullOrBlank()) return false
+        val httpUrl = url.toHttpUrlOrNull() ?: return false
+        if (httpUrl.scheme != "https") return false
+        val host = httpUrl.host.lowercase()
+        return declaredDomains.any { d ->
+            val clean = d.trim().lowercase().removePrefix(".")
+            clean.isNotEmpty() && (host == clean || host.endsWith(".$clean"))
+        }
+    }
 
-                // Collect cookies across currentUrl, cookieUrl, targetUrl, and declared domains (supports HttpOnly + subdomain cookies)
-                val urlsToCheck = buildList {
-                    add(cookieUrl)
-                    add(currentUrl)
-                    add(targetUrl)
-                    manifest?.domains?.forEach { dom ->
-                        val clean = dom.trim().removePrefix(".")
-                        if (clean.isNotEmpty()) {
-                            add("https://$clean/")
-                            add("https://www.$clean/")
-                        }
+    suspend fun attemptCheck(manual: Boolean) {
+        if (!isLoginMode && !manual) return
+        if (checking || completed) return
+        val wv = webViewRef ?: return
+        if (popupWebView != null && !manual) return
+        checking = true
+        val gen = navGeneration
+        try {
+            val manifest = entry?.let {
+                container.jsEngine.ensureLoaded(it.key, it.file.ifBlank { "${it.key}.js" })
+            }
+            val declaredDomains = manifest?.domains.orEmpty()
+            val account = manifest?.account
+            val activeUrl = currentUrl
+
+            // Auto-polling waits until we've landed back on a declared source domain (not OAuth/login.pixiv) and page finished loading
+            if (!manual) {
+                if (isLoading || pageProgress < 1f) return
+                if (declaredDomains.isNotEmpty() && !allowedSourceHost(activeUrl, declaredDomains)) return
+            }
+
+            val cookieUrl = account?.cookieUrl?.takeIf { it.isNotBlank() } ?: activeUrl
+            val cm = CookieManager.getInstance()
+            cm.flush()
+
+            // Query CookieManager across cookieUrl, activeUrl, targetUrl, and all declared domains (both apex & www)
+            val urlsToCheck = buildList {
+                add(cookieUrl)
+                add(activeUrl)
+                add(targetUrl)
+                declaredDomains.forEach { dom ->
+                    val clean = dom.trim().removePrefix(".")
+                    if (clean.isNotEmpty()) {
+                        add("https://$clean/")
+                        add("https://www.$clean/")
                     }
-                }.distinct()
+                }
+            }.distinct()
 
-                val values = mutableMapOf<String, String>()
-                for (u in urlsToCheck) {
-                    val raw = cm.getCookie(u) ?: continue
-                    val parsedList = mutableListOf<Cookie>()
-                    val httpU = u.toHttpUrlOrNull()
-                    raw.split(";").forEach { part ->
-                        val idx = part.indexOf('=')
-                        if (idx > 0) {
-                            val k = part.substring(0, idx).trim()
-                            val v = part.substring(idx + 1).trim()
-                            if (k.isNotEmpty()) {
-                                values[k] = v
-                                if (httpU != null) {
-                                    Cookie.parse(httpU, "$k=$v; Path=/")?.let(parsedList::add)
-                                }
+            val values = mutableMapOf<String, String>()
+            for (u in urlsToCheck) {
+                val raw = cm.getCookie(u) ?: continue
+                val httpU = u.toHttpUrlOrNull()
+                val parsedList = mutableListOf<Cookie>()
+                raw.split(";").forEach { part ->
+                    val idx = part.indexOf('=')
+                    if (idx > 0) {
+                        val k = part.substring(0, idx).trim()
+                        val v = part.substring(idx + 1).trim()
+                        if (k.isNotEmpty()) {
+                            values[k] = v
+                            if (httpU != null) {
+                                parsedList.add(
+                                    Cookie.Builder()
+                                        .name(k)
+                                        .value(v)
+                                        .domain(httpU.host)
+                                        .path("/")
+                                        .expiresAt(System.currentTimeMillis() + 365L * 86400_000L)
+                                        .build(),
+                                )
                             }
                         }
                     }
-                    if (httpU != null && parsedList.isNotEmpty()) {
-                        container.httpService.cookieJar.saveCookies(sourceKey, httpU, parsedList)
-                    }
                 }
-
-                // Ensure cookieUrl also gets the merged cookie map
-                val targetCookieHttpUrl = cookieUrl.toHttpUrlOrNull()
-                if (targetCookieHttpUrl != null && values.isNotEmpty()) {
-                    val merged = values.entries.mapNotNull { (k, v) ->
-                        Cookie.parse(targetCookieHttpUrl, "$k=$v; Path=/")
-                    }
-                    container.httpService.cookieJar.saveCookies(sourceKey, targetCookieHttpUrl, merged)
+                if (httpU != null && parsedList.isNotEmpty()) {
+                    container.httpService.cookieJar.saveCookies(sourceKey, httpU, parsedList)
                 }
-
-                // Read declared localStorageKeys from WebView if needed
-                val lsKeys = manifest?.account?.localStorageKeys.orEmpty()
-                if (lsKeys.isNotEmpty() && wv != null) {
-                    val lsMap = kotlinx.coroutines.suspendCancellableCoroutine<Map<String, String>> { cont ->
-                        val keysJson = lsKeys.joinToString(",") { "\"$it\"" }
-                        wv.evaluateJavascript(
-                            "(function(){var ks=[$keysJson],out={};ks.forEach(function(k){try{var v=localStorage.getItem(k);if(v)out[k]=v;}catch(_){}});return JSON.stringify(out);})();",
-                        ) { raw ->
-                            val map = runCatching {
-                                val cleaned = raw?.removeSurrounding("\"")?.replace("\\\"", "\"")?.replace("\\\\", "\\") ?: "{}"
-                                val obj = kotlinx.serialization.json.Json.parseToJsonElement(cleaned) as? kotlinx.serialization.json.JsonObject
-                                obj?.entries?.mapNotNull { (k, v) ->
-                                    (v as? kotlinx.serialization.json.JsonPrimitive)?.content?.let { k to it }
-                                }?.toMap() ?: emptyMap()
-                            }.getOrElse { emptyMap() }
-                            if (cont.isActive) cont.resume(map) {}
-                        }
-                    }
-                    values.putAll(lsMap)
-                }
-
-                wv?.settings?.userAgentString?.takeIf { it.isNotBlank() }?.let { ua ->
-                    container.httpService.userAgent = ua
-                }
-                if (isLoginMode && entry != null) {
-                    val missingReq = manifest?.account?.requiredCookies.orEmpty()
-                        .filter { values[it].isNullOrBlank() }
-                    if (values.isEmpty() || missingReq.isNotEmpty()) {
-                        val hint = if (missingReq.isNotEmpty()) "缺少关键 Cookie: ${missingReq.joinToString()}" else "未检测到登录 Cookie"
-                        error("$hint，请先完成网站登录并跳转到主站后再点完成")
-                    }
-                    container.jsEngine.accountLogin(
-                        entry.key,
-                        entry.file.ifBlank { "${entry.key}.js" },
-                        values,
-                    )
-                }
-            }.onSuccess {
-                onDone(true)
-            }.onFailure { err ->
-                submitting = false
-                statusMsg = err.message ?: "验证失败"
             }
+
+            // Also mirror cookies explicitly onto cookieUrl's root domain (e.g., pixiv.net for www.pixiv.net)
+            val targetCookieUrl = cookieUrl.toHttpUrlOrNull()
+            if (targetCookieUrl != null && values.isNotEmpty()) {
+                val apex = targetCookieUrl.host.split(".").let { pts ->
+                    if (pts.size >= 2) "${pts[pts.size - 2]}.${pts[pts.size - 1]}" else targetCookieUrl.host
+                }
+                val merged = values.entries.map { (k, v) ->
+                    Cookie.Builder()
+                        .name(k)
+                        .value(v)
+                        .domain(apex)
+                        .path("/")
+                        .expiresAt(System.currentTimeMillis() + 365L * 86400_000L)
+                        .build()
+                }
+                container.httpService.cookieJar.saveCookies(sourceKey, targetCookieUrl, merged)
+            }
+
+            // Read declared localStorageKeys if any
+            val lsKeys = account?.localStorageKeys.orEmpty()
+            if (lsKeys.isNotEmpty()) {
+                val lsMap = suspendCancellableCoroutine<Map<String, String>> { cont ->
+                    val keysJson = lsKeys.joinToString(",") { "\"$it\"" }
+                    wv.evaluateJavascript(
+                        "(function(){var ks=[$keysJson],out={};ks.forEach(function(k){try{var v=localStorage.getItem(k);if(v)out[k]=v;}catch(_){}});return JSON.stringify(out);})();",
+                    ) { raw ->
+                        val map = runCatching {
+                            val unquoted = Json.decodeFromString(String.serializer(), raw ?: "\"{}\"")
+                            val obj = Json.parseToJsonElement(unquoted) as? JsonObject
+                            obj?.entries?.mapNotNull { (k, v) ->
+                                (v as? JsonPrimitive)?.content?.let { k to it }
+                            }?.toMap() ?: emptyMap()
+                        }.getOrElse { emptyMap() }
+                        if (cont.isActive) cont.resume(map)
+                    }
+                }
+                values.putAll(lsMap)
+            }
+
+            if (gen != navGeneration && !manual) return
+
+            if (!isLoginMode) {
+                wv.settings.userAgentString?.takeIf { it.isNotBlank() }?.let { container.httpService.userAgent = it }
+                completed = true
+                onDone(true)
+                return
+            }
+
+            val reqCookies = account?.requiredCookies.orEmpty()
+            val hasLs = lsKeys.isEmpty() || lsKeys.any { !values[it].isNullOrBlank() }
+            val ready = values.isNotEmpty() && hasLs && reqCookies.all { !values[it].isNullOrBlank() }
+            if (!ready) {
+                if (manual) {
+                    val missing = reqCookies.filter { values[it].isNullOrBlank() }
+                    isErrorBanner = true
+                    statusMsg = if (missing.isNotEmpty()) {
+                        "尚未获取到登录凭证 (${missing.joinToString()})，请确认已登录并跳转到主站后重试"
+                    } else {
+                        "尚未检测到登录 Cookie，请完成登录后再点完成"
+                    }
+                }
+                return
+            }
+
+            wv.settings.userAgentString?.takeIf { it.isNotBlank() }?.let { ua ->
+                container.httpService.userAgent = ua
+            }
+            if (entry != null) {
+                if (manual) {
+                    isErrorBanner = false
+                    statusMsg = "正在校验账号登录状态…"
+                }
+                container.jsEngine.accountLogin(entry.key, entry.file.ifBlank { "${entry.key}.js" }, values)
+                val st = container.jsEngine.accountStatus(entry.key, entry.file.ifBlank { "${entry.key}.js" })
+                if (!st.loggedIn) {
+                    error("尚未识别到登录，请确认网页已显示个人账号后再点完成")
+                }
+            }
+            completed = true
+            onDone(true)
+        } catch (t: Throwable) {
+            if (manual) {
+                isErrorBanner = true
+                statusMsg = t.message ?: "登录校验失败，请检查代理或网络"
+            }
+        } finally {
+            checking = false
+        }
+    }
+
+    // Original WebVerifyPage behavior: poll every 1500ms so login succeeds automatically right after redirect!
+    LaunchedEffect(sourceKey, isLoginMode) {
+        if (!isLoginMode) return@LaunchedEffect
+        while (!completed) {
+            delay(1500)
+            attemptCheck(manual = false)
         }
     }
 
@@ -177,11 +280,25 @@ fun WebVerifyScreen(
                 backdrop = backdrop,
                 onBack = { onDone(false) },
                 actions = {
+                    ParkBarIconButton(
+                        symbol = MiuixIcons.Symbol.Refresh,
+                        contentDescription = "刷新",
+                        onClick = { webViewRef?.reload() },
+                        glassContext = glassActive,
+                    )
                     TextButton(
-                        text = if (submitting) "校验中…" else "完成",
-                        onClick = { finishAndImport() },
+                        text = if (checking) "校验中" else "完成",
+                        onClick = { scope.launch { attemptCheck(manual = true) } },
                         colors = ButtonDefaults.textButtonColorsPrimary(),
                     )
+                },
+                bottomContent = {
+                    if (pageProgress in 0.01f..0.99f) {
+                        LinearProgressIndicator(
+                            progress = pageProgress,
+                            modifier = Modifier.fillMaxWidth().height(2.dp),
+                        )
+                    }
                 },
             )
         },
@@ -195,23 +312,24 @@ fun WebVerifyScreen(
                 .background(MiuixTheme.colorScheme.surface)
                 .padding(top = innerPadding.calculateTopPadding(), bottom = innerPadding.calculateBottomPadding()),
         ) {
-            if (statusMsg != null) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MiuixTheme.colorScheme.errorContainer)
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = statusMsg!!,
-                        style = MiuixTheme.textStyles.footnote1,
-                        color = MiuixTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.weight(1f),
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        if (isErrorBanner) MiuixTheme.colorScheme.errorContainer
+                        else MiuixTheme.colorScheme.primaryContainer,
                     )
-                }
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = statusMsg,
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = if (isErrorBanner) MiuixTheme.colorScheme.onErrorContainer else MiuixTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.weight(1f),
+                )
             }
+
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
@@ -225,18 +343,99 @@ fun WebVerifyScreen(
                             settings.domStorageEnabled = true
                             settings.useWideViewPort = true
                             settings.loadWithOverviewMode = true
-                            webViewClient = object : WebViewClient() {
-                                override fun onPageFinished(view: WebView?, url: String?) {
-                                    if (!url.isNullOrBlank()) {
-                                        currentUrl = url
-                                        CookieManager.getInstance().flush()
+                            settings.setSupportMultipleWindows(true)
+                            settings.javaScriptCanOpenWindowsAutomatically = true
+
+                            webChromeClient = object : WebChromeClient() {
+                                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                    pageProgress = (newProgress / 100f).coerceIn(0f, 1f)
+                                }
+
+                                override fun onCreateWindow(
+                                    view: WebView?,
+                                    isDialog: Boolean,
+                                    isUserGesture: Boolean,
+                                    resultMsg: Message?,
+                                ): Boolean {
+                                    val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                                    val child = WebView(ctx).apply {
+                                        CookieManager.getInstance().setAcceptCookie(true)
+                                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                                        settings.javaScriptEnabled = true
+                                        settings.domStorageEnabled = true
+                                        webChromeClient = object : WebChromeClient() {
+                                            override fun onCloseWindow(window: WebView?) {
+                                                popupWebView?.destroy()
+                                                popupWebView = null
+                                                scope.launch { attemptCheck(manual = false) }
+                                            }
+                                        }
+                                        webViewClient = object : WebViewClient() {
+                                            override fun onPageFinished(v: WebView?, u: String?) {
+                                                CookieManager.getInstance().flush()
+                                            }
+                                        }
                                     }
+                                    popupWebView = child
+                                    transport.webView = child
+                                    resultMsg.sendToTarget()
+                                    return true
+                                }
+                            }
+
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                    if (request?.isForMainFrame == true) {
+                                        navGeneration++
+                                        isLoading = true
+                                    }
+                                    return false
+                                }
+
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    isLoading = false
+                                    pageProgress = 1f
+                                    if (!url.isNullOrBlank()) currentUrl = url
+                                    CookieManager.getInstance().flush()
+                                    scope.launch { attemptCheck(manual = false) }
                                 }
                             }
                             loadUrl(targetUrl)
                         }
                     },
                 )
+
+                // Render OAuth popup WebView on top when triggered (e.g., Google / X / Apple sign-in inside Pixiv)
+                if (popupWebView != null) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(MiuixTheme.colorScheme.surface),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(MiuixTheme.colorScheme.surfaceContainer)
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("第三方授权窗口", style = MiuixTheme.textStyles.footnote1)
+                            TextButton(
+                                text = "关闭弹窗",
+                                onClick = {
+                                    popupWebView?.destroy()
+                                    popupWebView = null
+                                    scope.launch { attemptCheck(manual = false) }
+                                },
+                            )
+                        }
+                        AndroidView(
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            factory = { popupWebView!! },
+                        )
+                    }
+                }
             }
         }
     }
