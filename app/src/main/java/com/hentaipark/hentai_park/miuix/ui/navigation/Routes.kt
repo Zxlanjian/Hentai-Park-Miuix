@@ -40,6 +40,30 @@ sealed interface Route : NavKey {
 
     @Serializable
     data class SettingsDetail(val section: String) : Route
+
+    @Serializable
+    data object CategoryManage : Route
+
+    @Serializable
+    data object DomainOrder : Route
+
+    @Serializable
+    data class SourceSettings(val sourceKey: String) : Route
+
+    @Serializable
+    data object Blocklist : Route
+
+    @Serializable
+    data object Subscriptions : Route
+
+    @Serializable
+    data object Storage : Route
+
+    @Serializable
+    data object Backup : Route
+
+    @Serializable
+    data object Logs : Route
 }
 
 enum class MainTab(val title: String) {

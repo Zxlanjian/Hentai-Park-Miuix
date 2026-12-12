@@ -75,12 +75,27 @@ class JsSourceEngine(
         var manifest: SourceManifest,
     )
 
+    private val overrideDir: File by lazy {
+        File(context.filesDir, "source_overrides").apply { mkdirs() }
+    }
+
+    fun invalidateRuntime(key: String) {
+        runtimes.remove(key)?.webView?.let { wv ->
+            scope.launch(Dispatchers.Main.immediate) { wv.destroy() }
+        }
+    }
+
     suspend fun ensureLoaded(key: String, scriptPath: String): SourceManifest {
         runtimes[key]?.let { return it.manifest }
         return loadMutex.withLock {
             runtimes[key]?.let { return@withLock it.manifest }
             val scriptCode = withContext(Dispatchers.IO) {
-                context.assets.open("sources/$scriptPath").bufferedReader().use { it.readText() }
+                val overrideFile = File(overrideDir, "$key.js")
+                if (overrideFile.exists()) {
+                    overrideFile.readText()
+                } else {
+                    context.assets.open("sources/$scriptPath").bufferedReader().use { it.readText() }
+                }
             }
             val runtime = createRuntime(key, scriptCode)
             runtimes[key] = runtime
@@ -428,24 +443,33 @@ class JsSourceEngine(
     private fun parseManifest(obj: JsonObject, fallbackKey: String): SourceManifest {
         val feeds = (obj["feeds"] as? JsonArray)?.mapNotNull { el ->
             val f = el as? JsonObject ?: return@mapNotNull null
+            val feedKey = f["key"]?.jsonPrimitive?.content ?: return@mapNotNull null
+            val feedLabel = f["label"]?.jsonPrimitive?.content
+                ?: f["name"]?.jsonPrimitive?.content
+                ?: feedKey
             FeedDef(
-                key = f["key"]?.jsonPrimitive?.content ?: return@mapNotNull null,
-                name = f["name"]?.jsonPrimitive?.content ?: "",
+                key = feedKey,
+                name = feedLabel,
                 subtitle = f["subtitle"]?.jsonPrimitive?.content,
             )
         } ?: emptyList()
 
         val rankings = (obj["rankings"] as? JsonArray)?.mapNotNull { el ->
             val r = el as? JsonObject ?: return@mapNotNull null
+            val rankKey = r["key"]?.jsonPrimitive?.content ?: return@mapNotNull null
+            val rankLabel = r["label"]?.jsonPrimitive?.content
+                ?: r["name"]?.jsonPrimitive?.content
+                ?: rankKey
             RankingDef(
-                key = r["key"]?.jsonPrimitive?.content ?: return@mapNotNull null,
-                name = r["name"]?.jsonPrimitive?.content ?: "",
+                key = rankKey,
+                name = rankLabel,
             )
         } ?: emptyList()
 
         val filters = (obj["searchFilters"] as? JsonArray)?.mapNotNull { el ->
             val f = el as? JsonObject ?: return@mapNotNull null
-            val opts = (f["options"] as? JsonArray)?.mapNotNull { o ->
+            val optList = (f["values"] as? JsonArray) ?: (f["options"] as? JsonArray)
+            val opts = optList?.mapNotNull { o ->
                 val oo = o as? JsonObject ?: return@mapNotNull null
                 OptionChoice(
                     value = oo["value"]?.jsonPrimitive?.content ?: return@mapNotNull null,
@@ -454,9 +478,28 @@ class JsSourceEngine(
             } ?: emptyList()
             FilterDef(
                 key = f["key"]?.jsonPrimitive?.content ?: return@mapNotNull null,
-                name = f["name"]?.jsonPrimitive?.content ?: "",
+                name = f["label"]?.jsonPrimitive?.content ?: f["name"]?.jsonPrimitive?.content ?: "",
                 type = f["type"]?.jsonPrimitive?.content ?: "select",
-                defaultValue = f["defaultValue"]?.jsonPrimitive?.content,
+                defaultValue = f["default"]?.jsonPrimitive?.content ?: f["defaultValue"]?.jsonPrimitive?.content,
+                options = opts,
+            )
+        } ?: emptyList()
+
+        val sourceSettings = (obj["settings"] as? JsonArray)?.mapNotNull { el ->
+            val s = el as? JsonObject ?: return@mapNotNull null
+            val optList = (s["options"] as? JsonArray) ?: (s["values"] as? JsonArray)
+            val opts = optList?.mapNotNull { o ->
+                val oo = o as? JsonObject ?: return@mapNotNull null
+                OptionChoice(
+                    value = oo["value"]?.jsonPrimitive?.content ?: return@mapNotNull null,
+                    label = oo["label"]?.jsonPrimitive?.content ?: "",
+                )
+            } ?: emptyList()
+            com.hentaipark.hentai_park.miuix.model.SourceSettingDef(
+                key = s["key"]?.jsonPrimitive?.content ?: return@mapNotNull null,
+                type = s["type"]?.jsonPrimitive?.content ?: "text",
+                label = s["label"]?.jsonPrimitive?.content ?: "",
+                defaultValue = s["default"]?.jsonPrimitive?.content,
                 options = opts,
             )
         } ?: emptyList()
@@ -495,6 +538,7 @@ class JsSourceEngine(
             rankings = rankings,
             searchHint = obj["searchHint"]?.jsonPrimitive?.content,
             searchFilters = filters,
+            settings = sourceSettings,
             capabilities = caps,
             imageHeaders = parseHeadersMap(obj["imageHeaders"]),
             metadataOnly = obj["metadataOnly"]?.jsonPrimitive?.booleanOrNull ?: false,

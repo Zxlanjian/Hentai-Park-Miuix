@@ -4,20 +4,27 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.input.rememberTextFieldState
@@ -29,21 +36,27 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hentaipark.hentai_park.miuix.BuildConfig
 import com.hentaipark.hentai_park.miuix.data.AppContainer
 import com.hentaipark.hentai_park.miuix.model.AccentPreset
+import com.hentaipark.hentai_park.miuix.model.BlockPresetState
+import com.hentaipark.hentai_park.miuix.model.SourceCategory
 import com.hentaipark.hentai_park.miuix.ui.components.ParkAdaptiveTopBar
+import com.hentaipark.hentai_park.miuix.ui.components.ParkTagPill
 import com.hentaipark.hentai_park.miuix.ui.theme.LocalGlassEnabled
 import com.hentaipark.hentai_park.miuix.ui.theme.rememberParkBackdrop
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.SmallTitle
@@ -54,18 +67,24 @@ import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.BackupData
+import top.yukonga.miuix.kmp.icon.symbol.Blocklist
 import top.yukonga.miuix.kmp.icon.symbol.Book
 import top.yukonga.miuix.kmp.icon.symbol.Clear
 import top.yukonga.miuix.kmp.icon.symbol.Download
+import top.yukonga.miuix.kmp.icon.symbol.Favorites
 import top.yukonga.miuix.kmp.icon.symbol.GlobalVpn
 import top.yukonga.miuix.kmp.icon.symbol.Hide
 import top.yukonga.miuix.kmp.icon.symbol.Info
 import top.yukonga.miuix.kmp.icon.symbol.PrivacySecurity
+import top.yukonga.miuix.kmp.icon.symbol.Search
 import top.yukonga.miuix.kmp.icon.symbol.Settings
+import top.yukonga.miuix.kmp.icon.symbol.ShortVideo
 import top.yukonga.miuix.kmp.icon.symbol.Theme
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
-import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
 import top.yukonga.miuix.kmp.preference.ArrowPreference
+import top.yukonga.miuix.kmp.preference.CheckboxPreference
+import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
+import top.yukonga.miuix.kmp.preference.RadioButtonPreference
 import top.yukonga.miuix.kmp.preference.SliderPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.symbol.VariableSymbol
@@ -80,15 +99,19 @@ fun SettingsScreen(
     shellBottomPadding: PaddingValues,
     onOpenSection: (String) -> Unit,
     onOpenSites: () -> Unit,
+    onOpenBlocklist: () -> Unit,
+    onOpenSubscriptions: () -> Unit,
+    onOpenStorage: () -> Unit,
+    onOpenBackup: () -> Unit,
 ) {
     val settings by container.settings.collectAsState()
-    val allSources by container.sourceIndex.collectAsState()
+    val allPlugins by container.plugins.collectAsState()
+    val subsDoc by container.subscriptions.collectAsState()
     val scope = rememberCoroutineScope()
 
     val scrollBehavior = MiuixScrollBehavior()
     val listState = rememberLazyListState()
     val backdrop = rememberParkBackdrop()
-    val glassActive = LocalGlassEnabled.current && backdrop != null
     val isScrolled by remember {
         derivedStateOf {
             listState.canScrollBackward || scrollBehavior.state.overscrollOffset < -1f
@@ -96,7 +119,24 @@ fun SettingsScreen(
     }
 
     val themeLabels = listOf("跟随系统", "浅色", "深色")
-    val accentLabels = AccentPreset.entries.map { it.label }
+    val langLabel = when (settings.language) {
+        "zh-Hans" -> "简体中文"
+        "zh-Hant" -> "繁體中文"
+        "ja" -> "日本語"
+        "ko" -> "한국어"
+        "en" -> "English"
+        "es" -> "Español"
+        "ru" -> "Русский"
+        "ar" -> "العربية"
+        else -> "跟随系统"
+    }
+    val readerLabel = when (settings.readerMode) {
+        1 -> "左右翻页"
+        2 -> "日漫从右向左"
+        else -> "上下滚动"
+    }
+    val enabledSitesCount = allPlugins.count { it.enabled && !it.metadataOnly && it.reverseSearchCategory == null }
+    val activePresetsCount = settings.blockPresets.values.count { it.on }
 
     Scaffold(
         topBar = {
@@ -135,6 +175,7 @@ fun SettingsScreen(
                 contentPadding = combinedPadding,
                 overscrollEffect = null,
             ) {
+                // 顶层快捷开关：无痕模式
                 item(key = "incognito_card") {
                     Card(
                         modifier = Modifier
@@ -144,7 +185,7 @@ fun SettingsScreen(
                     ) {
                         SwitchPreference(
                             title = "无痕模式",
-                            summary = "开启后不记录阅读历史与断点进度",
+                            summary = "开启后暂停记录历史、阅读进度、已读状态及搜索历史",
                             checked = settings.incognito,
                             onCheckedChange = { checked ->
                                 scope.launch { container.updateSettings { it.copy(incognito = checked) } }
@@ -154,6 +195,7 @@ fun SettingsScreen(
                     }
                 }
 
+                // 分组 1：使用（外观、阅读、短视频、书架与下载、搜索与翻译）
                 item(key = "group_use") {
                     SmallTitle(text = "使用")
                     Card(
@@ -163,32 +205,39 @@ fun SettingsScreen(
                             .padding(bottom = 12.dp),
                     ) {
                         ArrowPreference(
-                            title = "外观与 Miuix OS4 动效",
-                            summary = "${themeLabels.getOrElse(settings.themeMode) { "跟随系统" }} · ${
-                                if (settings.useGlassEffect) "Glass 毛玻璃已开启" else "普通实色"
-                            }",
+                            title = "外观",
+                            summary = "${themeLabels.getOrElse(settings.themeMode) { "深色" }} · $langLabel${if (settings.useGlassEffect) " · OS4 Glass" else ""}",
                             onClick = { onOpenSection("appearance") },
                             startAction = { SettingIcon(MiuixIcons.Symbol.Theme) },
                         )
                         ArrowPreference(
-                            title = "阅读器设置",
-                            summary = when (settings.readerMode) {
-                                1 -> "从左向右翻页"
-                                2 -> "从右向左翻页"
-                                else -> "条漫纵向滚动"
-                            } + " · 预加载 ${settings.preloadPages} 页",
+                            title = "阅读",
+                            summary = "$readerLabel · 预加载 ${settings.preloadPages} 页",
                             onClick = { onOpenSection("reading") },
                             startAction = { SettingIcon(MiuixIcons.Symbol.Book) },
                         )
                         ArrowPreference(
+                            title = "短视频",
+                            summary = "预加载 ${settings.shortVideoPreloadCount} 条 · 保留已看 ${settings.shortVideoRetainedCount} 条",
+                            onClick = { onOpenSection("shortVideo") },
+                            startAction = { SettingIcon(MiuixIcons.Symbol.ShortVideo) },
+                        )
+                        ArrowPreference(
                             title = "书架与下载",
-                            summary = if (settings.downloadWifiOnly) "仅 Wi-Fi 下载" else "允许移动网络下载",
+                            summary = if (settings.libraryUpdateHours == 0) "不自动检查更新" else "每 ${settings.libraryUpdateHours} 小时检查更新",
                             onClick = { onOpenSection("shelf") },
                             startAction = { SettingIcon(MiuixIcons.Symbol.Download) },
+                        )
+                        ArrowPreference(
+                            title = "搜索与翻译",
+                            summary = if (settings.autoTranslateContent) "多语言搜索 · 自动翻译已开启" else "多语言搜索、内容翻译",
+                            onClick = { onOpenSection("search") },
+                            startAction = { SettingIcon(MiuixIcons.Symbol.Search) },
                         )
                     }
                 }
 
+                // 分组 2：连接与隐私（网络、隐私与安全、订阅与通知、内容过滤）
                 item(key = "group_network_privacy") {
                     SmallTitle(text = "连接与隐私")
                     Card(
@@ -198,25 +247,43 @@ fun SettingsScreen(
                             .padding(bottom = 12.dp),
                     ) {
                         ArrowPreference(
-                            title = "网络与代理",
-                            summary = settings.proxy.ifBlank { "直连 · 图片并发 ${settings.imageConcurrency}" },
+                            title = "网络",
+                            summary = if (settings.proxy.isBlank()) "未设置代理" else "代理 ${settings.proxy}",
                             onClick = { onOpenSection("network") },
                             startAction = { SettingIcon(MiuixIcons.Symbol.GlobalVpn) },
                         )
                         ArrowPreference(
                             title = "隐私与安全",
-                            summary = buildString {
-                                append(if (settings.blurCovers) "封面模糊已开启" else "封面正常显示")
-                                if (settings.secureScreen) append(" · 禁止截屏")
-                            },
+                            summary = buildList {
+                                if (settings.appLock) add("应用锁")
+                                if (settings.blurCovers) add("模糊封面")
+                                if (settings.secureScreen) add("防截屏")
+                            }.ifEmpty { listOf("未开启防窥限制") }.joinToString(" · "),
                             onClick = { onOpenSection("privacy") },
                             startAction = { SettingIcon(MiuixIcons.Symbol.PrivacySecurity) },
+                        )
+                        ArrowPreference(
+                            title = "订阅与通知",
+                            summary = if (settings.subscriptionUpdateHours > 0) "自动检查（${subsDoc.items.size} 项订阅）" else "已关闭",
+                            onClick = onOpenSubscriptions,
+                            startAction = { SettingIcon(MiuixIcons.Symbol.Favorites) },
+                        )
+                        ArrowPreference(
+                            title = "内容过滤",
+                            summary = if (activePresetsCount == 0 && settings.blockedTags.isEmpty()) {
+                                "未屏蔽标签"
+                            } else {
+                                "已启用 $activePresetsCount 组预设 · ${settings.blockedTags.size} 条自定义"
+                            },
+                            onClick = onOpenBlocklist,
+                            startAction = { SettingIcon(MiuixIcons.Symbol.Blocklist) },
                         )
                     }
                 }
 
+                // 分组 3：数据（站点、存储、备份、关于）
                 item(key = "group_data") {
-                    SmallTitle(text = "数据与关于")
+                    SmallTitle(text = "数据")
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -224,20 +291,26 @@ fun SettingsScreen(
                             .padding(bottom = 12.dp),
                     ) {
                         ArrowPreference(
-                            title = "站点管理",
-                            summary = "共 ${allSources.size} 个内置插件，首页已启用 ${settings.enabledSources.size} 个",
+                            title = "站点",
+                            summary = "$enabledSitesCount 个站点已启用",
                             onClick = onOpenSites,
                             startAction = { SettingIcon(MiuixIcons.Symbol.Settings) },
                         )
                         ArrowPreference(
-                            title = "存储与缓存清理",
-                            summary = "清理封面缓存、浏览历史或离线文件",
-                            onClick = { onOpenSection("storage") },
+                            title = "存储",
+                            summary = "缓存、下载、数据库占用与清理",
+                            onClick = onOpenStorage,
+                            startAction = { SettingIcon(MiuixIcons.Symbol.Clear) },
+                        )
+                        ArrowPreference(
+                            title = "备份",
+                            summary = if (settings.autoBackupHours > 0) "自动备份已开启（每 ${settings.autoBackupHours}h）" else "自动备份已关闭",
+                            onClick = onOpenBackup,
                             startAction = { SettingIcon(MiuixIcons.Symbol.BackupData) },
                         )
                         ArrowPreference(
-                            title = "关于 Hentai Park Miuix",
-                            summary = "v${BuildConfig.VERSION_NAME} · Miuix 0.9.5-rc05",
+                            title = "关于",
+                            summary = "版本 v${BuildConfig.VERSION_NAME} · 更新、许可证与日志",
                             onClick = { onOpenSection("about") },
                             startAction = { SettingIcon(MiuixIcons.Symbol.Info) },
                         )
@@ -248,13 +321,18 @@ fun SettingsScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsDetailScreen(
     section: String,
     container: AppContainer,
     onBack: () -> Unit,
+    onOpenCategoryManage: () -> Unit,
+    onOpenDomainOrder: () -> Unit,
+    onOpenLogs: () -> Unit,
 ) {
     val settings by container.settings.collectAsState()
+    val lastCheck by container.lastSourceCheck.collectAsState()
     val scope = rememberCoroutineScope()
     val scrollBehavior = MiuixScrollBehavior()
     val listState = rememberLazyListState()
@@ -267,15 +345,18 @@ fun SettingsDetailScreen(
     }
 
     var showProxyDialog by remember { mutableStateOf(false) }
-    var snackbarNote by remember { mutableStateOf<String?>(null) }
+    var showHomeCategoriesDialog by remember { mutableStateOf(false) }
+    var checkingSources by remember { mutableStateOf(false) }
+    var updateMessage by remember { mutableStateOf<String?>(null) }
 
     val sectionTitle = when (section) {
-        "appearance" -> "外观与动效"
-        "reading" -> "阅读器"
+        "appearance" -> "外观"
+        "reading" -> "阅读"
+        "shortVideo" -> "短视频"
         "shelf" -> "书架与下载"
-        "network" -> "网络与代理"
+        "search" -> "搜索与翻译"
+        "network" -> "网络"
         "privacy" -> "隐私与安全"
-        "storage" -> "存储与缓存"
         "about" -> "关于"
         else -> "设置"
     }
@@ -319,7 +400,7 @@ fun SettingsDetailScreen(
                 when (section) {
                     "appearance" -> {
                         item(key = "app_theme") {
-                            SmallTitle(text = "主题与色彩")
+                            SmallTitle(text = "主题与风格")
                             Card(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -329,7 +410,7 @@ fun SettingsDetailScreen(
                                 val themeItems = listOf("跟随系统", "浅色", "深色")
                                 if (glassActive && backdrop != null) {
                                     GlassDropdownPreference(
-                                        title = "深浅色模式",
+                                        title = "主题",
                                         items = themeItems,
                                         selectedIndex = settings.themeMode.coerceIn(0, 2),
                                         onSelectedIndexChange = { idx ->
@@ -339,7 +420,7 @@ fun SettingsDetailScreen(
                                     )
                                 } else {
                                     OverlayDropdownPreference(
-                                        title = "深浅色模式",
+                                        title = "主题",
                                         items = themeItems,
                                         selectedIndex = settings.themeMode.coerceIn(0, 2),
                                         onSelectedIndexChange = { idx ->
@@ -347,9 +428,20 @@ fun SettingsDetailScreen(
                                         },
                                     )
                                 }
+                                val langCodes = listOf("", "zh-Hans", "zh-Hant", "ja", "ko", "en", "es", "ru", "ar")
+                                val langNames = listOf("跟随系统", "简体中文", "繁體中文", "日本語", "한국어", "English", "Español", "Русский", "العربية")
+                                OverlayDropdownPreference(
+                                    title = "界面语言",
+                                    items = langNames,
+                                    selectedIndex = langCodes.indexOf(settings.language).coerceAtLeast(0),
+                                    onSelectedIndexChange = { idx ->
+                                        val code = langCodes.getOrElse(idx) { "" }
+                                        scope.launch { container.updateSettings { it.copy(language = code) } }
+                                    },
+                                )
                                 SwitchPreference(
                                     title = "Miuix OS4 Glass 毛玻璃",
-                                    summary = "在顶栏、底栏与分页标签启用实时 Backdrop 模糊与光影描边",
+                                    summary = "顶栏渐进模糊、毛玻璃底栏与分段标签特效",
                                     checked = settings.useGlassEffect,
                                     onCheckedChange = { checked ->
                                         scope.launch { container.updateSettings { it.copy(useGlassEffect = checked) } }
@@ -357,7 +449,7 @@ fun SettingsDetailScreen(
                                 )
                                 SwitchPreference(
                                     title = "Monet 动态取色",
-                                    summary = "使用种子色生成 Miuix Monet 色阶",
+                                    summary = "使用当前强调色生成 Miuix Monet 色阶",
                                     checked = settings.useMonet,
                                     onCheckedChange = { checked ->
                                         scope.launch { container.updateSettings { it.copy(useMonet = checked) } }
@@ -365,7 +457,6 @@ fun SettingsDetailScreen(
                                 )
                                 SwitchPreference(
                                     title = "OLED 纯黑深色背景",
-                                    summary = "深色模式下将背景替换为纯黑",
                                     checked = settings.pureBlackDark,
                                     onCheckedChange = { checked ->
                                         scope.launch { container.updateSettings { it.copy(pureBlackDark = checked) } }
@@ -373,8 +464,9 @@ fun SettingsDetailScreen(
                                 )
                             }
                         }
+
                         item(key = "accent_color") {
-                            SmallTitle(text = "强调色预设")
+                            SmallTitle(text = "强调色")
                             Card(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -382,7 +474,7 @@ fun SettingsDetailScreen(
                                     .padding(bottom = 12.dp),
                             ) {
                                 AccentPreset.entries.forEachIndexed { idx, preset ->
-                                    top.yukonga.miuix.kmp.preference.RadioButtonPreference(
+                                    RadioButtonPreference(
                                         title = preset.label,
                                         selected = settings.accentColorIndex == idx,
                                         onClick = {
@@ -400,18 +492,63 @@ fun SettingsDetailScreen(
                                 }
                             }
                         }
-                    }
 
-                    "reading" -> {
-                        item(key = "reader_prefs") {
-                            SmallTitle(text = "漫画与图集阅读")
+                        item(key = "layout_appearance") {
+                            SmallTitle(text = "发现页与排版")
                             Card(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 12.dp)
                                     .padding(bottom = 12.dp),
                             ) {
-                                val modeItems = listOf("条漫纵向滚动", "普通从左向右", "日漫从右向左")
+                                ArrowPreference(
+                                    title = "发现页的分类",
+                                    summary = if (settings.homeCategories.isEmpty()) {
+                                        "全部分类"
+                                    } else {
+                                        "已选 ${settings.homeCategories.size} 个分类"
+                                    },
+                                    onClick = { showHomeCategoriesDialog = true },
+                                )
+                                ArrowPreference(
+                                    title = "发现分类排序",
+                                    summary = "调整发现页与站点目录中 17 个分类域的顺序",
+                                    onClick = onOpenDomainOrder,
+                                )
+                                val colVals = listOf(0, 2, 3, 4)
+                                val colLabels = listOf("自动", "2 列", "3 列", "4 列")
+                                OverlayDropdownPreference(
+                                    title = "每行封面数",
+                                    items = colLabels,
+                                    selectedIndex = colVals.indexOf(settings.gridColumns).coerceAtLeast(0),
+                                    onSelectedIndexChange = { idx ->
+                                        scope.launch { container.updateSettings { it.copy(gridColumns = colVals[idx]) } }
+                                    },
+                                )
+                                val hzVals = listOf(0, 60, 90, 120)
+                                val hzLabels = listOf("自动最高刷新率", "60 Hz", "90 Hz", "120 Hz")
+                                OverlayDropdownPreference(
+                                    title = "屏幕刷新率",
+                                    items = hzLabels,
+                                    selectedIndex = hzVals.indexOf(settings.refreshRate).coerceAtLeast(0),
+                                    onSelectedIndexChange = { idx ->
+                                        scope.launch { container.updateSettings { it.copy(refreshRate = hzVals[idx]) } }
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    "reading" -> {
+                        item(key = "reader_prefs") {
+                            SmallTitle(text = "常规")
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp)
+                                    .padding(bottom = 12.dp),
+                            ) {
+                                val modeItems = listOf("上下滚动（条漫）", "左右翻页（从左到右）", "左右翻页（日漫，从右到左）")
                                 OverlayDropdownPreference(
                                     title = "默认阅读模式",
                                     items = modeItems,
@@ -421,19 +558,34 @@ fun SettingsDetailScreen(
                                     },
                                 )
                                 SwitchPreference(
+                                    title = "点击屏幕边缘翻页",
+                                    checked = settings.tapToPage,
+                                    onCheckedChange = { checked ->
+                                        scope.launch { container.updateSettings { it.copy(tapToPage = checked) } }
+                                    },
+                                )
+                                SwitchPreference(
+                                    title = "音量键翻页",
+                                    checked = settings.volumeKeyPaging,
+                                    onCheckedChange = { checked ->
+                                        scope.launch { container.updateSettings { it.copy(volumeKeyPaging = checked) } }
+                                    },
+                                )
+                                SwitchPreference(
                                     title = "阅读时保持屏幕常亮",
                                     checked = settings.keepScreenOn,
                                     onCheckedChange = { checked ->
                                         scope.launch { container.updateSettings { it.copy(keepScreenOn = checked) } }
                                     },
                                 )
-                                SwitchPreference(
-                                    title = "点击边缘翻页",
-                                    checked = settings.tapToPage,
-                                    onCheckedChange = { checked ->
-                                        scope.launch { container.updateSettings { it.copy(tapToPage = checked) } }
-                                    },
-                                )
+                            }
+                            SmallTitle(text = "高级")
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp)
+                                    .padding(bottom = 12.dp),
+                            ) {
                                 SliderPreference(
                                     title = "预加载页数 (${settings.preloadPages})",
                                     value = settings.preloadPages / 10f,
@@ -446,9 +598,95 @@ fun SettingsDetailScreen(
                         }
                     }
 
+                    "shortVideo" -> {
+                        item(key = "sv_prefs") {
+                            SmallTitle(text = "缓存策略")
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp)
+                                    .padding(bottom = 12.dp),
+                            ) {
+                                SliderPreference(
+                                    title = "预加载视频数 (${settings.shortVideoPreloadCount})",
+                                    value = settings.shortVideoPreloadCount / 20f,
+                                    onValueChange = { v ->
+                                        val c = (v * 20f).toInt().coerceIn(0, 20)
+                                        scope.launch { container.updateSettings { it.copy(shortVideoPreloadCount = c) } }
+                                    },
+                                )
+                                SliderPreference(
+                                    title = "保留已看视频数 (${settings.shortVideoRetainedCount})",
+                                    value = settings.shortVideoRetainedCount / 5f,
+                                    onValueChange = { v ->
+                                        val c = (v * 5f).toInt().coerceIn(0, 5)
+                                        scope.launch { container.updateSettings { it.copy(shortVideoRetainedCount = c) } }
+                                    },
+                                )
+                            }
+                        }
+                    }
+
                     "shelf" -> {
-                        item(key = "shelf_prefs") {
-                            SmallTitle(text = "收藏与离线下载")
+                        item(key = "shelf_group") {
+                            SmallTitle(text = "书架")
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp)
+                                    .padding(bottom = 12.dp),
+                            ) {
+                                val intervalVals = listOf(0, 6, 12, 24, 48, 168)
+                                val intervalLabels = listOf("关闭", "每 6 小时", "每 12 小时", "每天", "每 2 天", "每周")
+                                OverlayDropdownPreference(
+                                    title = "更新检查间隔",
+                                    items = intervalLabels,
+                                    selectedIndex = intervalVals.indexOf(settings.libraryUpdateHours).coerceAtLeast(0),
+                                    onSelectedIndexChange = { idx ->
+                                        scope.launch { container.updateSettings { it.copy(libraryUpdateHours = intervalVals[idx]) } }
+                                    },
+                                )
+                                SwitchPreference(
+                                    title = "只检查多章节作品",
+                                    checked = settings.updateOnlyMultiChapter,
+                                    enabled = settings.libraryUpdateHours > 0,
+                                    onCheckedChange = { checked ->
+                                        scope.launch { container.updateSettings { it.copy(updateOnlyMultiChapter = checked) } }
+                                    },
+                                )
+                                SwitchPreference(
+                                    title = "跳过有未读章节的作品",
+                                    checked = settings.updateSkipUnread,
+                                    enabled = settings.libraryUpdateHours > 0,
+                                    onCheckedChange = { checked ->
+                                        scope.launch { container.updateSettings { it.copy(updateSkipUnread = checked) } }
+                                    },
+                                )
+                                SwitchPreference(
+                                    title = "跳过还没开始读的作品",
+                                    checked = settings.updateSkipNotStarted,
+                                    enabled = settings.libraryUpdateHours > 0,
+                                    onCheckedChange = { checked ->
+                                        scope.launch { container.updateSettings { it.copy(updateSkipNotStarted = checked) } }
+                                    },
+                                )
+                                SwitchPreference(
+                                    title = "收藏时选择分类",
+                                    checked = settings.askCategoryOnFavorite,
+                                    onCheckedChange = { checked ->
+                                        scope.launch { container.updateSettings { it.copy(askCategoryOnFavorite = checked) } }
+                                    },
+                                )
+                                ArrowPreference(
+                                    title = "管理分类",
+                                    summary = "新建、重命名、删除与调整收藏夹分类顺序",
+                                    onClick = onOpenCategoryManage,
+                                )
+                            }
+                        }
+
+                        item(key = "download_group") {
+                            SmallTitle(text = "下载")
                             Card(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -463,10 +701,143 @@ fun SettingsDetailScreen(
                                     },
                                 )
                                 SwitchPreference(
-                                    title = "收藏时以网格展示书架",
-                                    checked = settings.libraryDisplayGrid,
+                                    title = "自动下载新章节",
+                                    checked = settings.autoDownloadNew,
                                     onCheckedChange = { checked ->
-                                        scope.launch { container.updateSettings { it.copy(libraryDisplayGrid = checked) } }
+                                        scope.launch { container.updateSettings { it.copy(autoDownloadNew = checked) } }
+                                    },
+                                )
+                                SwitchPreference(
+                                    title = "读完后删除",
+                                    checked = settings.deleteAfterRead,
+                                    onCheckedChange = { checked ->
+                                        scope.launch { container.updateSettings { it.copy(deleteAfterRead = checked) } }
+                                    },
+                                )
+                                ArrowPreference(
+                                    title = "下载位置",
+                                    summary = container.downloadsDir.absolutePath,
+                                    onClick = {},
+                                )
+                            }
+                        }
+
+                        item(key = "download_concurrency") {
+                            SmallTitle(text = "下载并发")
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp)
+                                    .padding(bottom = 12.dp),
+                            ) {
+                                SliderPreference(
+                                    title = "同时下载站点数 (${settings.downloadSiteConcurrency})",
+                                    value = (settings.downloadSiteConcurrency - 1) / 7f,
+                                    onValueChange = { v ->
+                                        val c = (1 + (v * 7f).toInt()).coerceIn(1, 8)
+                                        scope.launch { container.updateSettings { it.copy(downloadSiteConcurrency = c) } }
+                                    },
+                                )
+                                SliderPreference(
+                                    title = "每站同时下载作品数 (${settings.downloadTaskConcurrency})",
+                                    value = (settings.downloadTaskConcurrency - 1) / 7f,
+                                    onValueChange = { v ->
+                                        val c = (1 + (v * 7f).toInt()).coerceIn(1, 8)
+                                        scope.launch { container.updateSettings { it.copy(downloadTaskConcurrency = c) } }
+                                    },
+                                )
+                                SliderPreference(
+                                    title = "每个下载任务的并发页数 (${settings.downloadConcurrency})",
+                                    value = (settings.downloadConcurrency - 1) / 7f,
+                                    onValueChange = { v ->
+                                        val c = (1 + (v * 7f).toInt()).coerceIn(1, 8)
+                                        scope.launch { container.updateSettings { it.copy(downloadConcurrency = c) } }
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    "search" -> {
+                        item(key = "translate_section") {
+                            SmallTitle(text = "内容翻译")
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp)
+                                    .padding(bottom = 12.dp),
+                            ) {
+                                SwitchPreference(
+                                    title = "自动翻译可见内容",
+                                    checked = settings.autoTranslateContent,
+                                    onCheckedChange = { checked ->
+                                        scope.launch { container.updateSettings { it.copy(autoTranslateContent = checked) } }
+                                    },
+                                )
+                                ArrowPreference(
+                                    title = "翻译服务",
+                                    summary = "谷歌翻译 (Google Translate)",
+                                    onClick = {},
+                                )
+                            }
+
+                            SmallTitle(text = "多语言搜索目标")
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp)
+                                    .padding(bottom = 12.dp),
+                                insideMargin = PaddingValues(14.dp),
+                            ) {
+                                val allLangs = listOf(
+                                    "zh-CN" to "简体中文",
+                                    "zh-TW" to "繁體中文",
+                                    "ja" to "日本語",
+                                    "ko" to "한국어",
+                                    "en" to "English",
+                                    "es" to "Español",
+                                    "ru" to "Русский",
+                                    "ar" to "العربية",
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    allLangs.forEach { (code, label) ->
+                                        val selected = code in settings.translateTargets
+                                        ParkTagPill(
+                                            text = label,
+                                            selected = selected,
+                                            onClick = {
+                                                scope.launch {
+                                                    container.updateSettings { cur ->
+                                                        val next = if (selected) {
+                                                            (cur.translateTargets - code).ifEmpty { listOf(code) }
+                                                        } else {
+                                                            (cur.translateTargets + code).distinct()
+                                                        }
+                                                        cur.copy(translateTargets = next)
+                                                    }
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+
+                            SmallTitle(text = "官方标签翻译包")
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp)
+                                    .padding(bottom = 12.dp),
+                            ) {
+                                SwitchPreference(
+                                    title = "提醒下载标签词库",
+                                    summary = "已内置 19 套常用站点标签翻译词库",
+                                    checked = settings.tagDownloadReminders,
+                                    onCheckedChange = { checked ->
+                                        scope.launch { container.updateSettings { it.copy(tagDownloadReminders = checked) } }
                                     },
                                 )
                             }
@@ -475,20 +846,38 @@ fun SettingsDetailScreen(
 
                     "network" -> {
                         item(key = "net_prefs") {
-                            SmallTitle(text = "HTTP 与图片请求")
+                            SmallTitle(text = "省流与代理")
                             Card(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 12.dp)
                                     .padding(bottom = 12.dp),
                             ) {
+                                val modeKeys = listOf("off", "standard", "super")
+                                val modeLabels = listOf("关闭", "普通省流（仅显示站点入口）", "超级省流（仅响应搜索）")
+                                OverlayDropdownPreference(
+                                    title = "省流量模式",
+                                    items = modeLabels,
+                                    selectedIndex = modeKeys.indexOf(settings.dataSavingMode).coerceAtLeast(0),
+                                    onSelectedIndexChange = { idx ->
+                                        scope.launch { container.updateSettings { it.copy(dataSavingMode = modeKeys[idx]) } }
+                                    },
+                                )
                                 ArrowPreference(
-                                    title = "HTTP 代理服务器",
+                                    title = "HTTP 代理",
                                     summary = settings.proxy.ifBlank { "未设置（点击输入 host:port）" },
                                     onClick = { showProxyDialog = true },
                                 )
+                            }
+                            SmallTitle(text = "高级")
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp)
+                                    .padding(bottom = 12.dp),
+                            ) {
                                 SliderPreference(
-                                    title = "图片并发数 (${settings.imageConcurrency})",
+                                    title = "每个站点的图片并发数 (${settings.imageConcurrency})",
                                     value = ((settings.imageConcurrency - 2) / 10f).coerceIn(0f, 1f),
                                     onValueChange = { v ->
                                         val c = (2 + (v * 10f).toInt()).coerceIn(2, 12)
@@ -501,7 +890,7 @@ fun SettingsDetailScreen(
 
                     "privacy" -> {
                         item(key = "priv_prefs") {
-                            SmallTitle(text = "遮罩与安全")
+                            SmallTitle(text = "隐私与锁定")
                             Card(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -509,7 +898,7 @@ fun SettingsDetailScreen(
                                     .padding(bottom = 12.dp),
                             ) {
                                 SwitchPreference(
-                                    title = "模糊所有作品封面",
+                                    title = "模糊封面",
                                     summary = "公共场合防窥视，进入阅读器后不受影响",
                                     checked = settings.blurCovers,
                                     onCheckedChange = { checked ->
@@ -517,7 +906,26 @@ fun SettingsDetailScreen(
                                     },
                                 )
                                 SwitchPreference(
-                                    title = "阻止系统截屏与最近任务预览",
+                                    title = "应用锁",
+                                    checked = settings.appLock,
+                                    onCheckedChange = { checked ->
+                                        scope.launch { container.updateSettings { it.copy(appLock = checked) } }
+                                    },
+                                )
+                                if (settings.appLock) {
+                                    val lockTimes = listOf(0, 60, 300, 900)
+                                    val lockLabels = listOf("立即", "1 分钟", "5 分钟", "15 分钟")
+                                    OverlayDropdownPreference(
+                                        title = "离开多久后重新锁定",
+                                        items = lockTimes.indices.map { lockLabels[it] },
+                                        selectedIndex = lockTimes.indexOf(settings.appLockAfter).coerceAtLeast(0),
+                                        onSelectedIndexChange = { idx ->
+                                            scope.launch { container.updateSettings { it.copy(appLockAfter = lockTimes[idx]) } }
+                                        },
+                                    )
+                                }
+                                SwitchPreference(
+                                    title = "防截屏与多任务预览",
                                     summary = "启用 Window FLAG_SECURE",
                                     checked = settings.secureScreen,
                                     onCheckedChange = { checked ->
@@ -528,51 +936,9 @@ fun SettingsDetailScreen(
                         }
                     }
 
-                    "storage" -> {
-                        item(key = "storage_prefs") {
-                            SmallTitle(text = "缓存与本地记录")
-                            Card(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp)
-                                    .padding(bottom = 12.dp),
-                            ) {
-                                ArrowPreference(
-                                    title = "清空图片磁盘缓存",
-                                    summary = "释放 Coil 缓存缩略图与预览图",
-                                    onClick = {
-                                        scope.launch {
-                                            container.clearImageCache()
-                                            snackbarNote = "已清理图片缓存"
-                                        }
-                                    },
-                                    startAction = { SettingIcon(MiuixIcons.Symbol.Clear) },
-                                )
-                                ArrowPreference(
-                                    title = "清空阅读历史",
-                                    summary = "仅移除继续阅读记录，不影响收藏",
-                                    onClick = {
-                                        scope.launch {
-                                            container.clearHistory()
-                                            snackbarNote = "已清空阅读历史"
-                                        }
-                                    },
-                                )
-                            }
-                            if (snackbarNote != null) {
-                                Text(
-                                    text = snackbarNote!!,
-                                    style = MiuixTheme.textStyles.footnote1,
-                                    color = MiuixTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                                )
-                            }
-                        }
-                    }
-
                     else -> {
                         item(key = "about_card") {
-                            SmallTitle(text = "项目信息")
+                            SmallTitle(text = "应用信息")
                             Card(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -581,20 +947,83 @@ fun SettingsDetailScreen(
                                 insideMargin = PaddingValues(16.dp),
                             ) {
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("Hentai Park Miuix", style = MiuixTheme.textStyles.title3)
                                     Text(
-                                        text = "Hentai Park Miuix",
-                                        style = MiuixTheme.textStyles.title3,
-                                    )
-                                    Text(
-                                        text = "版本 ${BuildConfig.VERSION_NAME} · 包名 ${BuildConfig.APPLICATION_ID}",
+                                        text = "v${BuildConfig.VERSION_NAME} · 包名 ${BuildConfig.APPLICATION_ID} · AGPL-3.0-only",
                                         style = MiuixTheme.textStyles.footnote1,
                                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                     )
                                     Text(
-                                        text = "基于 HentaiPark v0.15.6 原项目布局与 JS 插件契约，采用原生 Kotlin + Jetpack Compose + Miuix 0.9.5-rc05 (HyperOS 4 Glass 风格) 重构。保留本地作者收藏、跨站聚合搜索、独立站点 Cookie 隔离与原版双包并存。",
+                                        text = "基于 HentaiPark v0.15.6 原版布局与 JS 插件协议，采用原生 Kotlin + Compose + Miuix 0.9.5-rc05 (HyperOS 4 Glass 风格) 完整重构。",
                                         style = MiuixTheme.textStyles.body2,
                                     )
                                 }
+                            }
+
+                            SmallTitle(text = "更新")
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp)
+                                    .padding(bottom = 12.dp),
+                            ) {
+                                SwitchPreference(
+                                    title = "启动时检查软件更新",
+                                    checked = settings.autoAppUpdates,
+                                    onCheckedChange = { checked ->
+                                        scope.launch { container.updateSettings { it.copy(autoAppUpdates = checked) } }
+                                    },
+                                )
+                                SwitchPreference(
+                                    title = "启动时检查插件更新",
+                                    checked = settings.autoSourceUpdates,
+                                    onCheckedChange = { checked ->
+                                        scope.launch { container.updateSettings { it.copy(autoSourceUpdates = checked) } }
+                                    },
+                                )
+                                ArrowPreference(
+                                    title = if (checkingSources) "正在检查插件更新…" else "立即检查插件更新",
+                                    summary = updateMessage ?: lastCheck?.let {
+                                        if (it.updates.isEmpty()) "所有插件均为最新" else "发现 ${it.updates.size} 个可更新插件"
+                                    } ?: "从官方 3 个仓库通道校验插件版本与 SHA-256",
+                                    onClick = {
+                                        if (checkingSources) return@ArrowPreference
+                                        checkingSources = true
+                                        scope.launch {
+                                            runCatching { container.checkPluginUpdatesNow() }
+                                                .onSuccess { res ->
+                                                    updateMessage = if (res.updates.isEmpty()) {
+                                                        "检查完成：全部官方插件均为最新版"
+                                                    } else {
+                                                        "发现 ${res.updates.size} 个更新（请前往站点管理查看并应用）"
+                                                    }
+                                                }
+                                                .onFailure { err ->
+                                                    updateMessage = "检查失败：${err.message}"
+                                                }
+                                            checkingSources = false
+                                        }
+                                    },
+                                )
+                            }
+
+                            SmallTitle(text = "诊断与许可")
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp)
+                                    .padding(bottom = 12.dp),
+                            ) {
+                                ArrowPreference(
+                                    title = "运行日志",
+                                    summary = "Debug 开关、脱敏模式与诊断日志查看",
+                                    onClick = onOpenLogs,
+                                )
+                                ArrowPreference(
+                                    title = "开源许可证",
+                                    summary = "GNU Affero General Public License v3.0 (AGPL-3.0-only)",
+                                    onClick = {},
+                                )
                             }
                         }
                     }
@@ -629,6 +1058,52 @@ fun SettingsDetailScreen(
                         scope.launch { container.updateSettings { it.copy(proxy = nextProxy) } }
                         showProxyDialog = false
                     },
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+
+    OverlayDialog(
+        show = showHomeCategoriesDialog,
+        title = "发现页显示的分类",
+        summary = "留空表示全部分类；点击切换需要显示的分类域",
+        onDismissRequest = { showHomeCategoriesDialog = false },
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SourceCategory.entries.forEach { cat ->
+                    val selected = cat.key in settings.homeCategories
+                    ParkTagPill(
+                        text = cat.label,
+                        selected = selected,
+                        onClick = {
+                            scope.launch {
+                                container.updateSettings { cur ->
+                                    val next = if (selected) cur.homeCategories - cat.key else cur.homeCategories + cat.key
+                                    cur.copy(homeCategories = next)
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                TextButton(
+                    text = "全部显示",
+                    onClick = {
+                        scope.launch { container.updateSettings { it.copy(homeCategories = emptyList()) } }
+                        showHomeCategoriesDialog = false
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    text = "完成",
+                    onClick = { showHomeCategoriesDialog = false },
                     colors = ButtonDefaults.textButtonColorsPrimary(),
                     modifier = Modifier.weight(1f),
                 )

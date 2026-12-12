@@ -42,10 +42,15 @@ import androidx.navigationevent.compose.rememberNavigationEventState
 import com.hentaipark.hentai_park.miuix.data.AppContainer
 import com.hentaipark.hentai_park.miuix.ui.navigation.MainTab
 import com.hentaipark.hentai_park.miuix.ui.navigation.Route
+import com.hentaipark.hentai_park.miuix.ui.screens.BackupScreen
+import com.hentaipark.hentai_park.miuix.ui.screens.BlocklistScreen
+import com.hentaipark.hentai_park.miuix.ui.screens.CategoryManageScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.DetailScreen
+import com.hentaipark.hentai_park.miuix.ui.screens.DomainOrderScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.DownloadsScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.HistoryScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.HomeScreen
+import com.hentaipark.hentai_park.miuix.ui.screens.LogsScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.OnboardingScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.RankingsScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.ReaderScreen
@@ -55,6 +60,9 @@ import com.hentaipark.hentai_park.miuix.ui.screens.SettingsScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.ShelfScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.SitesScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.SourceBrowseScreen
+import com.hentaipark.hentai_park.miuix.ui.screens.SourceSettingsScreen
+import com.hentaipark.hentai_park.miuix.ui.screens.StorageScreen
+import com.hentaipark.hentai_park.miuix.ui.screens.SubscriptionsScreen
 import com.hentaipark.hentai_park.miuix.ui.theme.LocalGlassEnabled
 import com.hentaipark.hentai_park.miuix.ui.theme.ParkMiuixTheme
 import com.hentaipark.hentai_park.miuix.ui.theme.rememberParkBackdrop
@@ -179,6 +187,10 @@ private fun ParkRoot(container: AppContainer) {
                     onOpenHistory = { pushUnique(Route.History) },
                     onOpenSource = { key -> pushUnique(Route.SourceBrowse(key)) },
                     onOpenSettingsDetail = { sec -> pushUnique(Route.SettingsDetail(sec)) },
+                    onOpenBlocklist = { pushUnique(Route.Blocklist) },
+                    onOpenSubscriptions = { pushUnique(Route.Subscriptions) },
+                    onOpenStorage = { pushUnique(Route.Storage) },
+                    onOpenBackup = { pushUnique(Route.Backup) },
                 )
             }
 
@@ -244,6 +256,8 @@ private fun ParkRoot(container: AppContainer) {
                     container = container,
                     onBack = { pop() },
                     onOpenSource = { sk -> pushUnique(Route.SourceBrowse(sk)) },
+                    onOpenSourceSettings = { sk -> pushUnique(Route.SourceSettings(sk)) },
+                    onOpenDomainOrder = { pushUnique(Route.DomainOrder) },
                 )
             }
 
@@ -260,7 +274,47 @@ private fun ParkRoot(container: AppContainer) {
                     section = route.section,
                     container = container,
                     onBack = { pop() },
+                    onOpenCategoryManage = { pushUnique(Route.CategoryManage) },
+                    onOpenDomainOrder = { pushUnique(Route.DomainOrder) },
+                    onOpenLogs = { pushUnique(Route.Logs) },
                 )
+            }
+
+            entry<Route.CategoryManage>(swipeDismiss = NavSwipeDirection.LeftToRight) {
+                CategoryManageScreen(container = container, onBack = { pop() })
+            }
+
+            entry<Route.DomainOrder>(swipeDismiss = NavSwipeDirection.LeftToRight) {
+                DomainOrderScreen(container = container, onBack = { pop() })
+            }
+
+            entry<Route.SourceSettings>(swipeDismiss = NavSwipeDirection.LeftToRight) { route ->
+                SourceSettingsScreen(
+                    sourceKey = route.sourceKey,
+                    container = container,
+                    onBack = { pop() },
+                    onOpenSource = { sk -> pushUnique(Route.SourceBrowse(sk)) },
+                )
+            }
+
+            entry<Route.Blocklist>(swipeDismiss = NavSwipeDirection.LeftToRight) {
+                BlocklistScreen(container = container, onBack = { pop() })
+            }
+
+            entry<Route.Subscriptions>(swipeDismiss = NavSwipeDirection.LeftToRight) {
+                SubscriptionsScreen(container = container, onBack = { pop() })
+            }
+
+            entry<Route.Storage>(swipeDismiss = NavSwipeDirection.LeftToRight) {
+                StorageScreen(container = container, onBack = { pop() })
+            }
+
+            entry<Route.Backup>(swipeDismiss = NavSwipeDirection.LeftToRight) {
+                BackupScreen(container = container, onBack = { pop() })
+            }
+
+            entry<Route.Logs>(swipeDismiss = NavSwipeDirection.LeftToRight) {
+                LogsScreen(container = container, onBack = { pop() })
             }
         }
     }
@@ -276,6 +330,10 @@ private fun ParkAppShell(
     onOpenHistory: () -> Unit,
     onOpenSource: (String) -> Unit,
     onOpenSettingsDetail: (String) -> Unit,
+    onOpenBlocklist: () -> Unit,
+    onOpenSubscriptions: () -> Unit,
+    onOpenStorage: () -> Unit,
+    onOpenBackup: () -> Unit,
 ) {
     val settings by container.settings.collectAsState()
     val tabs = remember { MainTab.entries.toList() }
@@ -375,6 +433,10 @@ private fun ParkAppShell(
                             onOpenHistory = onOpenHistory,
                             onOpenSource = onOpenSource,
                             onOpenSettingsDetail = onOpenSettingsDetail,
+                            onOpenBlocklist = onOpenBlocklist,
+                            onOpenSubscriptions = onOpenSubscriptions,
+                            onOpenStorage = onOpenStorage,
+                            onOpenBackup = onOpenBackup,
                         )
                     }
                 }
@@ -431,6 +493,10 @@ private fun ParkAppShell(
                             onOpenHistory = onOpenHistory,
                             onOpenSource = onOpenSource,
                             onOpenSettingsDetail = onOpenSettingsDetail,
+                            onOpenBlocklist = onOpenBlocklist,
+                            onOpenSubscriptions = onOpenSubscriptions,
+                            onOpenStorage = onOpenStorage,
+                            onOpenBackup = onOpenBackup,
                         )
                     }
                 }
@@ -451,6 +517,10 @@ private fun MainPagerContent(
     onOpenHistory: () -> Unit,
     onOpenSource: (String) -> Unit,
     onOpenSettingsDetail: (String) -> Unit,
+    onOpenBlocklist: () -> Unit,
+    onOpenSubscriptions: () -> Unit,
+    onOpenStorage: () -> Unit,
+    onOpenBackup: () -> Unit,
 ) {
     HorizontalPager(
         state = pagerState,
@@ -487,6 +557,10 @@ private fun MainPagerContent(
                 shellBottomPadding = shellBottomPadding,
                 onOpenSection = onOpenSettingsDetail,
                 onOpenSites = onOpenSites,
+                onOpenBlocklist = onOpenBlocklist,
+                onOpenSubscriptions = onOpenSubscriptions,
+                onOpenStorage = onOpenStorage,
+                onOpenBackup = onOpenBackup,
             )
         }
     }

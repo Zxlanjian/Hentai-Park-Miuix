@@ -13,10 +13,14 @@ import com.hentaipark.hentai_park.miuix.model.FavoriteCategory
 import com.hentaipark.hentai_park.miuix.model.FavoriteWork
 import com.hentaipark.hentai_park.miuix.model.HistoryDocument
 import com.hentaipark.hentai_park.miuix.model.HistoryRecord
+import com.hentaipark.hentai_park.miuix.model.InstalledPluginRecord
 import com.hentaipark.hentai_park.miuix.model.LibraryDocument
 import com.hentaipark.hentai_park.miuix.model.PageImage
+import com.hentaipark.hentai_park.miuix.model.SourceCategory
 import com.hentaipark.hentai_park.miuix.model.SourceIndexEntry
 import com.hentaipark.hentai_park.miuix.model.SourceIndexFile
+import com.hentaipark.hentai_park.miuix.model.SubscriptionItem
+import com.hentaipark.hentai_park.miuix.model.SubscriptionsDocument
 import com.hentaipark.hentai_park.miuix.model.WorkDetail
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,7 +29,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.encodeToString
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import okhttp3.Request
 import java.io.File
@@ -65,6 +69,12 @@ class JsonStore<T>(
     }
 }
 
+@Serializable
+private data class PluginsRegistryDocument(
+    val version: Int = 1,
+    val plugins: List<InstalledPluginRecord> = emptyList(),
+)
+
 class AppContainer(private val context: Context) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val dataDir = File(context.filesDir, "park_data").apply { mkdirs() }
@@ -72,6 +82,8 @@ class AppContainer(private val context: Context) {
 
     val httpService = HttpService()
     val jsEngine = JsSourceEngine(context, httpService)
+    val backupService by lazy { BackupService(context, this) }
+    val sourceUpdater by lazy { SourceUpdaterService(context, httpService, this) }
 
     private val settingsStore = JsonStore(
         File(dataDir, "settings.json"),
@@ -98,6 +110,16 @@ class AppContainer(private val context: Context) {
         { DownloadsDocument() },
         DownloadsDocument.serializer(),
     )
+    private val subscriptionsStore = JsonStore(
+        File(dataDir, "subscriptions.json"),
+        { SubscriptionsDocument() },
+        SubscriptionsDocument.serializer(),
+    )
+    private val pluginsStore = JsonStore(
+        File(dataDir, "plugins_registry.json"),
+        { PluginsRegistryDocument() },
+        PluginsRegistryDocument.serializer(),
+    )
 
     private val _settings = MutableStateFlow(AppSettingsData())
     val settings: StateFlow<AppSettingsData> = _settings.asStateFlow()
@@ -114,8 +136,17 @@ class AppContainer(private val context: Context) {
     private val _downloads = MutableStateFlow(DownloadsDocument())
     val downloads: StateFlow<DownloadsDocument> = _downloads.asStateFlow()
 
+    private val _subscriptions = MutableStateFlow(SubscriptionsDocument())
+    val subscriptions: StateFlow<SubscriptionsDocument> = _subscriptions.asStateFlow()
+
     private val _sourceIndex = MutableStateFlow<List<SourceIndexEntry>>(emptyList())
     val sourceIndex: StateFlow<List<SourceIndexEntry>> = _sourceIndex.asStateFlow()
+
+    private val _plugins = MutableStateFlow<List<InstalledPluginRecord>>(emptyList())
+    val plugins: StateFlow<List<InstalledPluginRecord>> = _plugins.asStateFlow()
+
+    private val _lastSourceCheck = MutableStateFlow<SourceCheckResult?>(null)
+    val lastSourceCheck: StateFlow<SourceCheckResult?> = _lastSourceCheck.asStateFlow()
 
     suspend fun initialize() {
         val loadedSettings = settingsStore.load()
@@ -126,20 +157,200 @@ class AppContainer(private val context: Context) {
         _authorFavorites.value = authorFavStore.load()
         _history.value = historyStore.load()
         _downloads.value = downloadsStore.load()
+        _subscriptions.value = subscriptionsStore.load()
 
         val indexText = runCatching {
             context.assets.open("sources/index.json").bufferedReader().use { it.readText() }
         }.getOrNull()
-        if (!indexText.isNullOrBlank()) {
+        val builtinEntries = if (!indexText.isNullOrBlank()) {
             runCatching {
-                json.decodeFromString(SourceIndexFile.serializer(), indexText)
-            }.onSuccess { parsed ->
-                _sourceIndex.value = parsed.sources.filter { it.reverseSearchCategory == null }
+                json.decodeFromString(SourceIndexFile.serializer(), indexText).sources
+            }.getOrElse { emptyList() }
+        } else {
+            emptyList()
+        }
+        _sourceIndex.value = builtinEntries.filter { it.reverseSearchCategory == null }
+
+        val savedReg = pluginsStore.load().plugins.associateBy { it.key }
+        val merged = mutableListOf<InstalledPluginRecord>()
+        builtinEntries.forEachIndexed { idx, entry ->
+            val existing = savedReg[entry.key]
+            val enabled = existing?.enabled ?: (entry.key in loadedSettings.enabledSources)
+            merged.add(
+                InstalledPluginRecord(
+                    key = entry.key,
+                    name = entry.name,
+                    version = existing?.version ?: entry.version,
+                    type = entry.type,
+                    category = entry.category,
+                    description = entry.description,
+                    origin = existing?.origin ?: "builtin",
+                    sourceUrl = existing?.sourceUrl ?: entry.url,
+                    sha256 = existing?.sha256 ?: entry.sha256,
+                    enabled = enabled,
+                    order = existing?.order ?: idx,
+                    file = entry.file,
+                    metadataOnly = entry.metadataOnly,
+                    reverseSearchCategory = entry.reverseSearchCategory,
+                ),
+            )
+        }
+        // Append custom URL plugins not in builtin
+        savedReg.values.filter { r -> builtinEntries.none { it.key == r.key } }.forEach { r ->
+            merged.add(r)
+        }
+        val sorted = merged.sortedBy { it.order }
+        _plugins.value = sorted
+        pluginsStore.save(PluginsRegistryDocument(plugins = sorted))
+
+        // Auto-backup check on startup
+        if (loadedSettings.autoBackupHours > 0) {
+            val intervalMs = loadedSettings.autoBackupHours * 3600_000L
+            if (System.currentTimeMillis() - loadedSettings.lastAutoBackup >= intervalMs) {
+                runCatching {
+                    backupService.createBackup(BackupOptions(automatic = true))
+                    updateSettings { it.copy(lastAutoBackup = System.currentTimeMillis()) }
+                }
+            }
+        }
+        // Auto source update check (12h cadence matching original)
+        if (loadedSettings.autoSourceUpdates) {
+            val intervalMs = 12 * 3600_000L
+            if (System.currentTimeMillis() - loadedSettings.lastSourceUpdate >= intervalMs) {
+                runCatching {
+                    val res = sourceUpdater.checkUpdates()
+                    _lastSourceCheck.value = res
+                }
             }
         }
     }
 
-    fun findSource(key: String): SourceIndexEntry? = _sourceIndex.value.firstOrNull { it.key == key }
+    fun findSource(key: String): SourceIndexEntry? {
+        val plugin = _plugins.value.firstOrNull { it.key == key }
+        if (plugin != null) {
+            return SourceIndexEntry(
+                key = plugin.key,
+                name = plugin.name,
+                version = plugin.version,
+                type = plugin.type,
+                category = plugin.category,
+                file = plugin.file.ifBlank { "${plugin.key}.js" },
+                description = plugin.description,
+                metadataOnly = plugin.metadataOnly,
+                reverseSearchCategory = plugin.reverseSearchCategory,
+                sha256 = plugin.sha256,
+                url = plugin.sourceUrl,
+            )
+        }
+        return _sourceIndex.value.firstOrNull { it.key == key }
+    }
+
+    suspend fun checkPluginUpdatesNow(): SourceCheckResult {
+        val res = sourceUpdater.checkUpdates()
+        _lastSourceCheck.value = res
+        return res
+    }
+
+    suspend fun updatePluginRecord(
+        key: String,
+        newVersion: String,
+        origin: String,
+        url: String?,
+        sha256: String?,
+    ) {
+        val updated = _plugins.value.map { p ->
+            if (p.key == key) p.copy(version = newVersion, origin = origin, sourceUrl = url, sha256 = sha256) else p
+        }
+        _plugins.value = updated
+        pluginsStore.save(PluginsRegistryDocument(plugins = updated))
+    }
+
+    suspend fun upsertCustomPlugin(entry: SourceIndexEntry) {
+        val cur = _plugins.value.toMutableList()
+        val existingIdx = cur.indexOfFirst { it.key == entry.key }
+        val rec = InstalledPluginRecord(
+            key = entry.key,
+            name = entry.name,
+            version = entry.version,
+            type = entry.type,
+            category = entry.category,
+            description = entry.description,
+            origin = "url",
+            sourceUrl = entry.url,
+            sha256 = entry.sha256,
+            enabled = true,
+            order = if (existingIdx >= 0) cur[existingIdx].order else cur.size,
+            file = entry.file,
+            metadataOnly = entry.metadataOnly,
+        )
+        if (existingIdx >= 0) cur[existingIdx] = rec else cur.add(rec)
+        _plugins.value = cur
+        pluginsStore.save(PluginsRegistryDocument(plugins = cur))
+        updateSettings { s -> s.copy(enabledSources = (s.enabledSources + entry.key).distinct()) }
+    }
+
+    suspend fun setPluginEnabled(key: String, enabled: Boolean) {
+        val updated = _plugins.value.map { if (it.key == key) it.copy(enabled = enabled) else it }
+        _plugins.value = updated
+        pluginsStore.save(PluginsRegistryDocument(plugins = updated))
+        updateSettings { cur ->
+            val next = if (enabled) (cur.enabledSources + key).distinct() else (cur.enabledSources - key)
+            cur.copy(enabledSources = next)
+        }
+    }
+
+    suspend fun movePluginOrder(key: String, delta: Int) {
+        val list = _plugins.value.toMutableList()
+        val idx = list.indexOfFirst { it.key == key }
+        if (idx < 0) return
+        val target = (idx + delta).coerceIn(0, list.lastIndex)
+        if (idx == target) return
+        val item = list.removeAt(idx)
+        list.add(target, item)
+        val reindexed = list.mapIndexed { i, p -> p.copy(order = i) }
+        _plugins.value = reindexed
+        pluginsStore.save(PluginsRegistryDocument(plugins = reindexed))
+    }
+
+    suspend fun resetPluginOrder() {
+        val builtinKeys = _sourceIndex.value.mapIndexed { i, e -> e.key to i }.toMap()
+        val sorted = _plugins.value.sortedBy { builtinKeys[it.key] ?: Int.MAX_VALUE }
+            .mapIndexed { i, p -> p.copy(order = i) }
+        _plugins.value = sorted
+        pluginsStore.save(PluginsRegistryDocument(plugins = sorted))
+    }
+
+    suspend fun removeCustomOrOfficialPlugin(key: String) {
+        val target = _plugins.value.firstOrNull { it.key == key } ?: return
+        File(File(context.filesDir, "source_overrides"), "$key.js").delete()
+        jsEngine.invalidateRuntime(key)
+        if (target.origin == "url") {
+            val next = _plugins.value.filterNot { it.key == key }
+            _plugins.value = next
+            pluginsStore.save(PluginsRegistryDocument(plugins = next))
+        } else {
+            val next = _plugins.value.map { if (it.key == key) it.copy(enabled = false) else it }
+            _plugins.value = next
+            pluginsStore.save(PluginsRegistryDocument(plugins = next))
+        }
+        updateSettings { s ->
+            s.copy(
+                enabledSources = s.enabledSources - key,
+                disabledOfficialSources = (s.disabledOfficialSources + key).distinct(),
+            )
+        }
+    }
+
+    suspend fun restoreBuiltinPlugin(key: String) {
+        File(File(context.filesDir, "source_overrides"), "$key.js").delete()
+        jsEngine.invalidateRuntime(key)
+        val builtin = _sourceIndex.value.firstOrNull { it.key == key } ?: return
+        val next = _plugins.value.map {
+            if (it.key == key) it.copy(version = builtin.version, origin = "builtin", sha256 = builtin.sha256) else it
+        }
+        _plugins.value = next
+        pluginsStore.save(PluginsRegistryDocument(plugins = next))
+    }
 
     suspend fun updateSettings(transform: (AppSettingsData) -> AppSettingsData) {
         val updated = transform(_settings.value)
@@ -172,18 +383,11 @@ class AppContainer(private val context: Context) {
         return !exists
     }
 
-    suspend fun removeFavorites(ids: Set<String>) {
-        val next = _library.value.copy(
-            works = _library.value.works.filterNot { it.compositeId in ids },
-        )
-        _library.value = next
-        libraryStore.save(next)
-    }
-
     suspend fun addCategory(name: String) {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return
         val doc = _library.value
+        if (doc.categories.any { it.name == trimmed }) return
         val cat = FavoriteCategory(
             id = "cat_${System.currentTimeMillis()}",
             name = trimmed,
@@ -192,6 +396,120 @@ class AppContainer(private val context: Context) {
         val next = doc.copy(categories = doc.categories + cat)
         _library.value = next
         libraryStore.save(next)
+    }
+
+    suspend fun renameCategory(id: String, newName: String) {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) return
+        val next = _library.value.copy(
+            categories = _library.value.categories.map { if (it.id == id) it.copy(name = trimmed) else it },
+        )
+        _library.value = next
+        libraryStore.save(next)
+    }
+
+    suspend fun deleteCategory(id: String) {
+        if (id == "default") return
+        val doc = _library.value
+        val next = doc.copy(
+            categories = doc.categories.filterNot { it.id == id },
+            works = doc.works.map { if (it.categoryId == id) it.copy(categoryId = "default") else it },
+        )
+        _library.value = next
+        libraryStore.save(next)
+    }
+
+    suspend fun moveCategoryOrder(id: String, delta: Int) {
+        val list = _library.value.categories.toMutableList()
+        val idx = list.indexOfFirst { it.id == id }
+        if (idx < 0) return
+        val target = (idx + delta).coerceIn(0, list.lastIndex)
+        if (idx == target) return
+        val item = list.removeAt(idx)
+        list.add(target, item)
+        val reindexed = list.mapIndexed { i, c -> c.copy(sortOrder = i) }
+        val next = _library.value.copy(categories = reindexed)
+        _library.value = next
+        libraryStore.save(next)
+    }
+
+    suspend fun mergeLibrary(newCats: List<FavoriteCategory>, newWorks: List<FavoriteWork>): Int {
+        val doc = _library.value
+        val cats = doc.categories.toMutableList()
+        newCats.forEach { nc ->
+            if (cats.none { it.name == nc.name }) {
+                cats.add(nc.copy(sortOrder = cats.size))
+            }
+        }
+        val existingIds = doc.works.map { it.compositeId }.toMutableSet()
+        val mergedWorks = doc.works.toMutableList()
+        var added = 0
+        newWorks.forEach { nw ->
+            if (existingIds.add(nw.compositeId)) {
+                mergedWorks.add(nw)
+                added++
+            }
+        }
+        val next = doc.copy(categories = cats, works = mergedWorks)
+        _library.value = next
+        libraryStore.save(next)
+        return added
+    }
+
+    suspend fun mergeAuthorFavorites(authors: List<AuthorFavorite>): Int {
+        val doc = _authorFavorites.value
+        val existing = doc.authors.map { it.identity }.toMutableSet()
+        val merged = doc.authors.toMutableList()
+        var added = 0
+        authors.forEach { a ->
+            if (existing.add(a.identity)) {
+                merged.add(a)
+                added++
+            }
+        }
+        val next = doc.copy(authors = merged)
+        _authorFavorites.value = next
+        authorFavStore.save(next)
+        return added
+    }
+
+    suspend fun mergeHistory(records: List<HistoryRecord>): Int {
+        val doc = _history.value
+        val byId = doc.records.associateBy { it.compositeId }.toMutableMap()
+        var added = 0
+        records.forEach { r ->
+            val cur = byId[r.compositeId]
+            if (cur == null || r.updatedAt > cur.updatedAt) {
+                byId[r.compositeId] = r
+                added++
+            }
+        }
+        val next = HistoryDocument(records = byId.values.sortedByDescending { it.updatedAt }.take(200))
+        _history.value = next
+        historyStore.save(next)
+        return added
+    }
+
+    suspend fun mergeSubscriptions(items: List<SubscriptionItem>) {
+        val doc = _subscriptions.value
+        val existing = doc.items.map { "${it.sourceKey}::${it.target}::${it.dimension}" }.toSet()
+        val merged = doc.items + items.filter { "${it.sourceKey}::${it.target}::${it.dimension}" !in existing }
+        val next = SubscriptionsDocument(items = merged)
+        _subscriptions.value = next
+        subscriptionsStore.save(next)
+    }
+
+    suspend fun toggleSubscription(item: SubscriptionItem) {
+        val doc = _subscriptions.value
+        val exists = doc.items.any { it.sourceKey == item.sourceKey && it.target == item.target }
+        val nextList = if (exists) {
+            doc.items.filterNot { it.sourceKey == item.sourceKey && it.target == item.target }
+        } else {
+            listOf(item) + doc.items
+        }
+        val next = SubscriptionsDocument(items = nextList)
+        _subscriptions.value = next
+        subscriptionsStore.save(next)
     }
 
     suspend fun toggleAuthorFavorite(author: AuthorFavorite): Boolean {
@@ -308,7 +626,25 @@ class AppContainer(private val context: Context) {
         downloadsStore.save(next)
     }
 
+    fun getStorageSummary(): Map<String, Long> {
+        fun dirSize(f: File): Long {
+            if (!f.exists()) return 0L
+            if (f.isFile) return f.length()
+            return f.listFiles()?.sumOf { dirSize(it) } ?: 0L
+        }
+        return mapOf(
+            "imageCache" to dirSize(context.cacheDir),
+            "downloads" to dirSize(downloadsDir),
+            "backups" to dirSize(backupService.backupsDir),
+            "data" to dirSize(dataDir),
+        )
+    }
+
     suspend fun clearImageCache() = withContext(Dispatchers.IO) {
         context.cacheDir.listFiles()?.forEach { it.deleteRecursively() }
+    }
+
+    suspend fun clearSourceCookies(key: String) {
+        httpService.cookieJar.clear(key, null)
     }
 }

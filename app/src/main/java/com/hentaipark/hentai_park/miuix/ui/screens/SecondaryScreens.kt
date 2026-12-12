@@ -65,6 +65,7 @@ import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.Add
 import top.yukonga.miuix.kmp.icon.symbol.Search
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -340,6 +341,7 @@ fun SourceBrowseScreen(
             .union(WindowInsets.displayCutout)
             .only(WindowInsetsSides.Horizontal),
     ) { innerPadding ->
+        // Note: feeds pill renders its actual label (热门 / 最新 / 分类) with readable padding
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -355,7 +357,7 @@ fun SourceBrowseScreen(
                 ) {
                     items(feeds, key = { it.key }) { f ->
                         ParkTagPill(
-                            text = f.name,
+                            text = f.name.ifBlank { f.key },
                             selected = selectedFeedKey == f.key,
                             onClick = { load(f.key, 1) },
                         )
@@ -421,40 +423,71 @@ fun SitesScreen(
     container: AppContainer,
     onBack: () -> Unit,
     onOpenSource: (String) -> Unit,
+    onOpenSourceSettings: (String) -> Unit,
+    onOpenDomainOrder: () -> Unit,
 ) {
     val settings by container.settings.collectAsState()
-    val allSources by container.sourceIndex.collectAsState()
+    val allPlugins by container.plugins.collectAsState()
+    val lastCheck by container.lastSourceCheck.collectAsState()
     val scope = rememberCoroutineScope()
     val queryState = rememberTextFieldState()
+
+    var selectedCategory by remember { mutableStateOf("all") }
+    var checkingUpdates by remember { mutableStateOf(false) }
+    var applyingUpdates by remember { mutableStateOf(false) }
+    var showInstallDialog by remember { mutableStateOf(false) }
+    var statusBanner by remember { mutableStateOf<String?>(null) }
 
     val scrollBehavior = MiuixScrollBehavior()
     val listState = rememberLazyListState()
     val backdrop = rememberParkBackdrop()
+    val glassActive = LocalGlassEnabled.current && backdrop != null
     val isScrolled by remember {
         derivedStateOf {
             listState.canScrollBackward || scrollBehavior.state.overscrollOffset < -1f
         }
     }
 
+    val orderedCategories = remember(settings.domainOrder) {
+        (settings.domainOrder + com.hentaipark.hentai_park.miuix.model.SourceCategory.defaultOrderKeys.filterNot { it in settings.domainOrder })
+            .distinct()
+            .map { com.hentaipark.hentai_park.miuix.model.SourceCategory.byKey(it) }
+    }
+
     val q = queryState.text.toString().trim().lowercase()
-    val filtered = remember(allSources, q) {
-        if (q.isBlank()) allSources
-        else allSources.filter {
-            it.name.lowercase().contains(q) ||
-                it.key.lowercase().contains(q) ||
-                it.category.lowercase().contains(q)
+    val filtered = remember(allPlugins, selectedCategory, q) {
+        allPlugins.filter { p ->
+            val catOk = when (selectedCategory) {
+                "all" -> true
+                "metadata" -> p.metadataOnly
+                "reverse" -> p.reverseSearchCategory != null
+                else -> p.category == selectedCategory && !p.metadataOnly && p.reverseSearchCategory == null
+            }
+            val qOk = q.isBlank() ||
+                p.name.lowercase().contains(q) ||
+                p.key.lowercase().contains(q) ||
+                p.category.lowercase().contains(q)
+            catOk && qOk
         }
     }
 
     Scaffold(
         topBar = {
             ParkAdaptiveTopBar(
-                title = "站点目录",
-                largeTitle = "站点目录 (${allSources.size})",
+                title = "站点管理",
+                largeTitle = "站点 (${allPlugins.size})",
                 backdrop = backdrop,
                 scrollBehavior = scrollBehavior,
                 isContentScrolled = isScrolled,
                 onBack = onBack,
+                actions = {
+                    ParkBarIconButton(
+                        symbol = top.yukonga.miuix.kmp.icon.MiuixIcons.Symbol.Add,
+                        contentDescription = "安装第三方站点",
+                        onClick = { showInstallDialog = true },
+                        glassContext = glassActive,
+                    )
+                },
             )
         },
         contentWindowInsets = WindowInsets.systemBars
@@ -482,6 +515,94 @@ fun SitesScreen(
                 contentPadding = contentPadding,
                 overscrollEffect = null,
             ) {
+                if (statusBanner != null) {
+                    item(key = "sites_banner") {
+                        Text(
+                            text = statusBanner!!,
+                            style = MiuixTheme.textStyles.footnote1,
+                            color = MiuixTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+
+                // 检查更新与分类顺序卡片
+                item(key = "sites_tools") {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp)
+                            .padding(bottom = 10.dp),
+                    ) {
+                        SwitchPreference(
+                            title = "启动时检查插件更新",
+                            checked = settings.autoSourceUpdates,
+                            onCheckedChange = { checked ->
+                                scope.launch { container.updateSettings { it.copy(autoSourceUpdates = checked) } }
+                            },
+                        )
+                        top.yukonga.miuix.kmp.preference.ArrowPreference(
+                            title = if (checkingUpdates) "正在检查官方插件仓库…" else "立即检查插件更新",
+                            summary = lastCheck?.let {
+                                if (it.updates.isEmpty()) "所有官方插件已是最新" else "发现 ${it.updates.size} 个更新（点击下方应用）"
+                            } ?: "比对官方 3 个仓库通道与 SHA-256",
+                            onClick = {
+                                if (checkingUpdates) return@ArrowPreference
+                                checkingUpdates = true
+                                scope.launch {
+                                    runCatching { container.checkPluginUpdatesNow() }
+                                        .onSuccess { res ->
+                                            statusBanner = if (res.updates.isEmpty()) {
+                                                "检查完成：全部官方插件均为最新版"
+                                            } else {
+                                                "发现 ${res.updates.size} 个插件更新"
+                                            }
+                                        }
+                                        .onFailure { err ->
+                                            statusBanner = "检查失败：${err.message}"
+                                        }
+                                    checkingUpdates = false
+                                }
+                            },
+                        )
+                        val pendingUpdates = lastCheck?.updates.orEmpty()
+                        if (pendingUpdates.isNotEmpty()) {
+                            top.yukonga.miuix.kmp.preference.ArrowPreference(
+                                title = if (applyingUpdates) "正在更新 ${pendingUpdates.size} 个插件…" else "立即应用 ${pendingUpdates.size} 个插件更新",
+                                summary = pendingUpdates.joinToString(", ") { "${it.name} ${it.currentVersion}→${it.newVersion}" },
+                                onClick = {
+                                    if (applyingUpdates) return@ArrowPreference
+                                    applyingUpdates = true
+                                    scope.launch {
+                                        var okCount = 0
+                                        pendingUpdates.forEach { cand ->
+                                            runCatching { container.sourceUpdater.applyUpdate(cand) }
+                                                .onSuccess { okCount++ }
+                                        }
+                                        statusBanner = "已更新 $okCount / ${pendingUpdates.size} 个插件"
+                                        container.checkPluginUpdatesNow()
+                                        applyingUpdates = false
+                                    }
+                                },
+                            )
+                        }
+                        top.yukonga.miuix.kmp.preference.ArrowPreference(
+                            title = "分类顺序",
+                            summary = "调整 17 个内容分类的先后顺序",
+                            onClick = onOpenDomainOrder,
+                        )
+                        top.yukonga.miuix.kmp.preference.ArrowPreference(
+                            title = "恢复站点默认顺序",
+                            onClick = {
+                                scope.launch {
+                                    container.resetPluginOrder()
+                                    statusBanner = "已恢复站点默认顺序"
+                                }
+                            },
+                        )
+                    }
+                }
+
                 item(key = "site_filter") {
                     TextField(
                         state = queryState,
@@ -490,40 +611,83 @@ fun SitesScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp)
-                            .padding(bottom = 10.dp),
+                            .padding(bottom = 8.dp),
                     )
                 }
 
+                item(key = "cat_chips") {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    ) {
+                        item(key = "cat_all") {
+                            ParkTagPill(text = "全部", selected = selectedCategory == "all", onClick = { selectedCategory = "all" })
+                        }
+                        items(orderedCategories, key = { "cat_${it.key}" }) { cat ->
+                            ParkTagPill(text = cat.label, selected = selectedCategory == cat.key, onClick = { selectedCategory = cat.key })
+                        }
+                        item(key = "cat_meta") {
+                            ParkTagPill(text = "资料源", selected = selectedCategory == "metadata", onClick = { selectedCategory = "metadata" })
+                        }
+                        item(key = "cat_rev") {
+                            ParkTagPill(text = "以图搜图", selected = selectedCategory == "reverse", onClick = { selectedCategory = "reverse" })
+                        }
+                    }
+                }
+
                 items(filtered, key = { it.key }) { src ->
-                    val enabled = src.key in settings.enabledSources
+                    val catLabel = com.hentaipark.hentai_park.miuix.model.SourceCategory.byKey(src.category).label
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 4.dp),
-                        onClick = { onOpenSource(src.key) },
+                        onClick = { onOpenSourceSettings(src.key) },
                     ) {
                         Column {
                             SwitchPreference(
                                 title = src.name,
-                                summary = "${src.type} · ${src.category} · v${src.version}" +
+                                summary = "$catLabel · ${src.type} · v${src.version} · ${src.origin}" +
                                     if (src.description.isNotBlank()) "\n${src.description}" else "",
-                                checked = enabled,
+                                checked = src.enabled,
                                 onCheckedChange = { checked ->
-                                    scope.launch {
-                                        container.updateSettings { cur ->
-                                            val next = if (checked) {
-                                                (cur.enabledSources + src.key).distinct()
-                                            } else {
-                                                cur.enabledSources - src.key
-                                            }
-                                            cur.copy(enabledSources = next)
-                                        }
-                                    }
+                                    scope.launch { container.setPluginEnabled(src.key, checked) }
                                 },
                             )
                         }
                     }
                 }
+            }
+        }
+    }
+
+    val urlState = rememberTextFieldState()
+    top.yukonga.miuix.kmp.overlay.OverlayDialog(
+        show = showInstallDialog,
+        title = "安装第三方站点插件",
+        summary = "输入 .js 插件直链地址",
+        onDismissRequest = { showInstallDialog = false },
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            TextField(state = urlState, label = "https://.../source.js", useLabelAsPlaceholder = true)
+            Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                TextButton(text = "取消", onClick = { showInstallDialog = false }, modifier = Modifier.weight(1f))
+                TextButton(
+                    text = "安装",
+                    onClick = {
+                        val u = urlState.text.toString().trim()
+                        showInstallDialog = false
+                        if (u.isNotBlank()) {
+                            scope.launch {
+                                runCatching { container.sourceUpdater.installFromUrl(u) }
+                                    .onSuccess { entry -> statusBanner = "已安装插件：${entry.name} (${entry.version})" }
+                                    .onFailure { err -> statusBanner = "安装失败：${err.message}" }
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                    modifier = Modifier.weight(1f),
+                )
             }
         }
     }

@@ -9,19 +9,18 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.only
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.add
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -40,13 +39,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hentaipark.hentai_park.miuix.data.AppContainer
-import com.hentaipark.hentai_park.miuix.model.SourceIndexEntry
+import com.hentaipark.hentai_park.miuix.model.InstalledPluginRecord
+import com.hentaipark.hentai_park.miuix.model.SourceCategory
 import com.hentaipark.hentai_park.miuix.model.WorkItem
 import com.hentaipark.hentai_park.miuix.ui.components.ParkAdaptiveTopBar
 import com.hentaipark.hentai_park.miuix.ui.components.ParkBarIconButton
@@ -68,7 +67,6 @@ import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.ChevronForward
-import top.yukonga.miuix.kmp.icon.symbol.Filter
 import top.yukonga.miuix.kmp.icon.symbol.Refresh
 import top.yukonga.miuix.kmp.icon.symbol.Search
 import top.yukonga.miuix.kmp.icon.symbol.TopDownloads
@@ -83,9 +81,6 @@ private data class ShelfState(
     val error: String? = null,
 )
 
-private val twoDCategories = setOf("doujin", "anime", "illustration", "game", "other")
-private val threeDCategories = setOf("gallery", "aiDrama", "jav", "adult", "shortvideo", "recording", "live", "novel")
-
 @Composable
 fun HomeScreen(
     container: AppContainer,
@@ -98,7 +93,7 @@ fun HomeScreen(
     onOpenDetail: (String, String) -> Unit,
 ) {
     val settings by container.settings.collectAsState()
-    val allSources by container.sourceIndex.collectAsState()
+    val allPlugins by container.plugins.collectAsState()
     val historyDoc by container.history.collectAsState()
 
     val scope = rememberCoroutineScope()
@@ -113,35 +108,62 @@ fun HomeScreen(
     }
 
     var isRefreshing by remember { mutableStateOf(false) }
+    var selectedDomainKey by remember { mutableStateOf<String?>(null) } // null = 全部
+    val expandedDomains = remember { mutableStateMapOf<String, Boolean>() }
     val shelfStates = remember { mutableStateMapOf<String, ShelfState>() }
 
-    val visibleSources = remember(allSources, settings.enabledSources, settings.homeDimension, settings.homeMedia) {
-        allSources.filter { src ->
-            if (src.metadataOnly) return@filter false
-            if (settings.enabledSources.isNotEmpty() && src.key !in settings.enabledSources) return@filter false
-            val dimOk = when (settings.homeDimension) {
-                "twoD" -> src.category in twoDCategories
-                "threeD" -> src.category in threeDCategories
-                else -> true
-            }
-            val mediaOk = when (settings.homeMedia) {
-                "image" -> src.type == "comic"
-                "video" -> src.type == "video"
-                "voice" -> src.type == "voice"
-                "other" -> src.type !in listOf("comic", "video", "voice")
-                else -> true
-            }
-            dimOk && mediaOk
-        }.take(6)
+    // 与原版 ContentDimension.includes + ContentMedia.includes 保持完全一致
+    // 关键修复：Pixiv(category="other") 属于 dimension=null, media="other"，无论选二次元/三次元/全部都应保留
+    fun categoryMatchesFilters(cat: SourceCategory): Boolean {
+        val dimOk = when (settings.homeDimension) {
+            "twoD" -> cat.dimension == null || cat.dimension == "twoD"
+            "threeD" -> cat.dimension == null || cat.dimension == "threeD"
+            else -> true
+        }
+        val mediaOk = when (settings.homeMedia) {
+            "all" -> true
+            else -> cat.media == settings.homeMedia
+        }
+        val interestingOk = settings.homeCategories.isEmpty() || cat.key in settings.homeCategories
+        return dimOk && mediaOk && interestingOk
     }
 
-    fun loadShelf(entry: SourceIndexEntry, force: Boolean = false) {
+    val browsablePlugins = remember(allPlugins, settings.enabledSources, settings.homeDimension, settings.homeMedia, settings.homeCategories) {
+        allPlugins.filter { p ->
+            if (p.metadataOnly || p.reverseSearchCategory != null) return@filter false
+            if (!p.enabled && p.key !in settings.enabledSources) return@filter false
+            val cat = SourceCategory.byKey(p.category)
+            categoryMatchesFilters(cat)
+        }
+    }
+
+    val orderedDomains = remember(settings.domainOrder, browsablePlugins) {
+        val byCat = browsablePlugins.groupBy { it.category }
+        val baseOrder = settings.domainOrder + SourceCategory.defaultOrderKeys.filterNot { it in settings.domainOrder }
+        baseOrder.mapNotNull { key ->
+            val list = byCat[key]
+            if (list.isNullOrEmpty()) null else SourceCategory.byKey(key) to list
+        }
+    }
+
+    val displayedPlugins: List<InstalledPluginRecord> = remember(selectedDomainKey, orderedDomains) {
+        if (selectedDomainKey == null) {
+            orderedDomains.flatMap { (cat, list) ->
+                if (expandedDomains[cat.key] == true) list else list.take(1)
+            }
+        } else {
+            orderedDomains.firstOrNull { it.first.key == selectedDomainKey }?.second.orEmpty()
+        }
+    }
+
+    fun loadShelf(entry: InstalledPluginRecord, force: Boolean = false) {
+        if (settings.dataSavingMode != "off") return
         val current = shelfStates[entry.key]
         if (!force && (current?.loading == true || current?.items?.isNotEmpty() == true)) return
         shelfStates[entry.key] = ShelfState(loading = true)
         scope.launch {
             runCatching {
-                container.jsEngine.loadFeed(entry.key, entry.file, null, 1)
+                container.jsEngine.loadFeed(entry.key, entry.file.ifBlank { "${entry.key}.js" }, null, 1)
             }.onSuccess { page ->
                 shelfStates[entry.key] = ShelfState(loading = false, items = page.items.take(12))
             }.onFailure { err ->
@@ -150,21 +172,12 @@ fun HomeScreen(
         }
     }
 
-    LaunchedEffect(visibleSources) {
-        visibleSources.forEach { loadShelf(it) }
+    LaunchedEffect(displayedPlugins, settings.dataSavingMode) {
+        displayedPlugins.forEach { loadShelf(it) }
     }
 
-    val domains = listOf(
-        "all" to "全部",
-        "twoD" to "二次元",
-        "threeD" to "三次元",
-    )
-    val mediaFilters = listOf(
-        "all" to "全媒体",
-        "image" to "图文",
-        "video" to "视频",
-        "voice" to "音声",
-    )
+    val domains = listOf("all" to "全部", "twoD" to "二次元", "threeD" to "三次元")
+    val mediaFilters = listOf("all" to "全媒体", "image" to "图片", "video" to "视频", "voice" to "音声", "other" to "社区/其他")
 
     Scaffold(
         topBar = {
@@ -212,7 +225,7 @@ fun HomeScreen(
                 onRefresh = {
                     isRefreshing = true
                     scope.launch {
-                        visibleSources.forEach { loadShelf(it, force = true) }
+                        displayedPlugins.forEach { loadShelf(it, force = true) }
                         isRefreshing = false
                     }
                 },
@@ -235,7 +248,7 @@ fun HomeScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp)
-                                .padding(bottom = 12.dp),
+                                .padding(bottom = 10.dp),
                             insideMargin = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                             onClick = onOpenSearch,
                         ) {
@@ -260,12 +273,12 @@ fun HomeScreen(
                         }
                     }
 
-                    // Dimension + Media Pills
+                    // Dimension + Media Filters
                     item(key = "dimension_filters") {
                         LazyRow(
                             contentPadding = PaddingValues(horizontal = 12.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.padding(bottom = 12.dp),
+                            modifier = Modifier.padding(bottom = 8.dp),
                         ) {
                             items(domains, key = { "dim_${it.first}" }) { (key, label) ->
                                 ParkTagPill(
@@ -292,8 +305,32 @@ fun HomeScreen(
                         }
                     }
 
+                    // Discovery Domain Cards Bar (全部 | 本子 | 二次元美图 | 创作社区...)
+                    item(key = "domain_nav_bar") {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(bottom = 12.dp),
+                        ) {
+                            item(key = "dom_all") {
+                                ParkTagPill(
+                                    text = "全部分类",
+                                    selected = selectedDomainKey == null,
+                                    onClick = { selectedDomainKey = null },
+                                )
+                            }
+                            items(orderedDomains, key = { "dom_${it.first.key}" }) { (cat, list) ->
+                                ParkTagPill(
+                                    text = "${cat.label} (${list.size})",
+                                    selected = selectedDomainKey == cat.key,
+                                    onClick = { selectedDomainKey = cat.key },
+                                )
+                            }
+                        }
+                    }
+
                     // Continue Watching / History Row
-                    if (historyDoc.records.isNotEmpty() && settings.dataSavingMode == "off") {
+                    if (selectedDomainKey == null && historyDoc.records.isNotEmpty() && settings.dataSavingMode == "off") {
                         item(key = "history_header") {
                             Row(
                                 modifier = Modifier
@@ -348,47 +385,54 @@ fun HomeScreen(
                     }
 
                     // All Sites Shortcut Card
-                    item(key = "sites_directory") {
-                        SmallTitle(text = "站点目录 (${allSources.size})")
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp)
-                                .padding(bottom = 12.dp),
-                            insideMargin = PaddingValues(14.dp),
-                            onClick = onOpenSites,
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
+                    if (selectedDomainKey == null) {
+                        item(key = "sites_directory") {
+                            SmallTitle(text = "全部站点 (${allPlugins.size})")
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp)
+                                    .padding(bottom = 12.dp),
+                                insideMargin = PaddingValues(14.dp),
+                                onClick = onOpenSites,
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "浏览全部 ${allSources.size} 个源插件",
-                                        style = MiuixTheme.textStyles.headline2,
-                                        color = MiuixTheme.colorScheme.onSurface,
-                                    )
-                                    Text(
-                                        text = "已启用 ${settings.enabledSources.size} 个首页书架源 · 点击管理或直接进入",
-                                        style = MiuixTheme.textStyles.footnote1,
-                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "站点管理与分类目录",
+                                            style = MiuixTheme.textStyles.headline2,
+                                            color = MiuixTheme.colorScheme.onSurface,
+                                        )
+                                        Text(
+                                            text = "已启用 ${browsablePlugins.size} 个源（含 Pixiv 等创作社区）",
+                                            style = MiuixTheme.textStyles.footnote1,
+                                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                        )
+                                    }
+                                    Icon(
+                                        painter = rememberSymbolPainter(MiuixIcons.Symbol.ChevronForward),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp),
+                                        tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
                                     )
                                 }
-                                Icon(
-                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.ChevronForward),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(20.dp),
-                                    tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
-                                )
                             }
                         }
                     }
 
-                    // Horizontal Feed Shelves per Enabled Source
-                    items(visibleSources, key = { "shelf_${it.key}" }) { src ->
-                        val st = shelfStates[src.key] ?: ShelfState()
-                        Column(modifier = Modifier.padding(bottom = 16.dp)) {
+                    // Shelves grouped by domainOrder (or single selected domain)
+                    val domainsToShow = if (selectedDomainKey == null) {
+                        orderedDomains
+                    } else {
+                        orderedDomains.filter { it.first.key == selectedDomainKey }
+                    }
+
+                    domainsToShow.forEach { (cat, list) ->
+                        item(key = "dom_hdr_${cat.key}") {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -396,78 +440,137 @@ fun HomeScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Text(
-                                        text = src.name,
-                                        style = MiuixTheme.textStyles.headline1,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MiuixTheme.colorScheme.onBackground,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    ParkTagPill(text = src.category)
-                                }
-                                TextButton(
-                                    text = "进入",
-                                    onClick = { onOpenSource(src.key) },
+                                Text(
+                                    text = cat.label,
+                                    style = MiuixTheme.textStyles.title4,
+                                    color = MiuixTheme.colorScheme.onBackground,
                                 )
-                            }
-
-                            when {
-                                st.loading && st.items.isEmpty() -> {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(160.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        InfiniteProgressIndicator()
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    if (selectedDomainKey == null && list.size > 1) {
+                                        val isExp = expandedDomains[cat.key] == true
+                                        TextButton(
+                                            text = if (isExp) "收起" else "展开 (${list.size})",
+                                            onClick = { expandedDomains[cat.key] = !isExp },
+                                        )
+                                    }
+                                    if (selectedDomainKey == null) {
+                                        TextButton(
+                                            text = "进入域",
+                                            onClick = { selectedDomainKey = cat.key },
+                                        )
                                     }
                                 }
-                                st.error != null && st.items.isEmpty() -> {
-                                    Card(
+                            }
+                        }
+
+                        val visibleInDomain = if (selectedDomainKey != null || expandedDomains[cat.key] == true) {
+                            list
+                        } else {
+                            list.take(1)
+                        }
+
+                        items(visibleInDomain, key = { "shelf_${cat.key}_${it.key}" }) { src ->
+                            if (settings.dataSavingMode != "off") {
+                                Card(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                                    insideMargin = PaddingValues(14.dp),
+                                    onClick = { onOpenSource(src.key) },
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(src.name, style = MiuixTheme.textStyles.headline2)
+                                        Text("进入站点 →", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.primary)
+                                    }
+                                }
+                            } else {
+                                val st = shelfStates[src.key] ?: ShelfState()
+                                Column(modifier = Modifier.padding(bottom = 14.dp)) {
+                                    Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(horizontal = 12.dp),
-                                        insideMargin = PaddingValues(14.dp),
-                                        onClick = { loadShelf(src, force = true) },
+                                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.weight(1f),
                                         ) {
-                                            Icon(
-                                                painter = rememberSymbolPainter(MiuixIcons.Symbol.Refresh),
-                                                contentDescription = null,
-                                                modifier = Modifier.size(18.dp),
-                                            )
                                             Text(
-                                                text = "加载失败（${st.error}）· 点击重试",
-                                                style = MiuixTheme.textStyles.footnote1,
-                                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                                maxLines = 2,
+                                                text = src.name,
+                                                style = MiuixTheme.textStyles.headline2,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MiuixTheme.colorScheme.onBackground,
+                                                maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
+                                            ParkTagPill(text = "v${src.version}")
                                         }
+                                        TextButton(
+                                            text = "进入",
+                                            onClick = { onOpenSource(src.key) },
+                                        )
                                     }
-                                }
-                                else -> {
-                                    LazyRow(
-                                        contentPadding = PaddingValues(horizontal = 12.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        items(st.items, key = { it.compositeId }) { item ->
-                                            val tileWidth = if (item.coverAspect > 1.1) 186.dp else 112.dp
-                                            WorkCoverTile(
-                                                item = item,
-                                                blurred = settings.blurCovers,
-                                                width = tileWidth,
-                                                onClick = { onOpenDetail(item.sourceKey, item.id) },
-                                            )
+
+                                    when {
+                                        st.loading && st.items.isEmpty() -> {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(150.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                InfiniteProgressIndicator()
+                                            }
+                                        }
+                                        st.error != null && st.items.isEmpty() -> {
+                                            Card(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 12.dp),
+                                                insideMargin = PaddingValues(14.dp),
+                                                onClick = { loadShelf(src, force = true) },
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                ) {
+                                                    Icon(
+                                                        painter = rememberSymbolPainter(MiuixIcons.Symbol.Refresh),
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(18.dp),
+                                                    )
+                                                    Text(
+                                                        text = "加载失败（${st.error}）· 点击重试",
+                                                        style = MiuixTheme.textStyles.footnote1,
+                                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        else -> {
+                                            LazyRow(
+                                                contentPadding = PaddingValues(horizontal = 12.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                items(st.items, key = { it.compositeId }) { item ->
+                                                    val tileWidth = if (item.coverAspect > 1.1) 186.dp else 112.dp
+                                                    WorkCoverTile(
+                                                        item = item,
+                                                        blurred = settings.blurCovers,
+                                                        width = tileWidth,
+                                                        onClick = { onOpenDetail(item.sourceKey, item.id) },
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }

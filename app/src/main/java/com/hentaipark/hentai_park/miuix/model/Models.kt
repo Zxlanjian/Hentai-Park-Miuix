@@ -16,6 +16,8 @@ data class SourceIndexEntry(
     val description: String = "",
     val metadataOnly: Boolean = false,
     val reverseSearchCategory: String? = null,
+    val sha256: String? = null,
+    val url: String? = null,
 )
 
 @Serializable
@@ -24,6 +26,36 @@ data class SourceIndexFile(
     val apiVersion: Int = 2,
     val sources: List<SourceIndexEntry> = emptyList(),
 )
+
+enum class SourceCategory(
+    val key: String,
+    val label: String,
+    val dimension: String?, // "twoD", "threeD", or null (shown in both)
+    val media: String,      // "image", "video", "voice", "other"
+) {
+    FEED("feed", "吃瓜", null, "other"),
+    GALLERY("gallery", "三次元美图", "threeD", "image"),
+    ILLUSTRATION("illustration", "二次元美图", "twoD", "image"),
+    DOUJIN("doujin", "本子", "twoD", "image"),
+    ANIME("anime", "里番", "twoD", "video"),
+    JAV("jav", "JAV", "threeD", "video"),
+    ADULT("adult", "成人视频", "threeD", "video"),
+    SHORTVIDEO("shortvideo", "短视频", "threeD", "video"),
+    AI_DRAMA("aiDrama", "AI短剧", "threeD", "video"),
+    RECORDING("recording", "录播", "threeD", "video"),
+    LIVE("live", "直播", "threeD", "video"),
+    ASMR("asmr", "音声", null, "voice"),
+    NOVEL("novel", "小说", "threeD", "other"),
+    TAVERN("tavern", "酒馆", null, "other"),
+    ONLINE_GAME("onlineGame", "在线游戏", null, "other"),
+    GAME("game", "游戏资源", "twoD", "other"),
+    OTHER("other", "创作社区", null, "other");
+
+    companion object {
+        val defaultOrderKeys: List<String> = entries.map { it.key }
+        fun byKey(key: String): SourceCategory = entries.firstOrNull { it.key == key } ?: OTHER
+    }
+}
 
 @Serializable
 data class FeedDef(
@@ -72,6 +104,15 @@ data class SourceCapabilities(
 )
 
 @Serializable
+data class SourceSettingDef(
+    val key: String,
+    val type: String = "text", // switch, select, text, password
+    val label: String = "",
+    val defaultValue: String? = null,
+    val options: List<OptionChoice> = emptyList(),
+)
+
+@Serializable
 data class SourceManifest(
     val key: String,
     val name: String,
@@ -88,9 +129,40 @@ data class SourceManifest(
     val rankings: List<RankingDef> = emptyList(),
     val searchHint: String? = null,
     val searchFilters: List<FilterDef> = emptyList(),
+    val settings: List<SourceSettingDef> = emptyList(),
     val capabilities: SourceCapabilities = SourceCapabilities(),
     val imageHeaders: Map<String, String> = emptyMap(),
     val metadataOnly: Boolean = false,
+)
+
+@Serializable
+data class InstalledPluginRecord(
+    val key: String,
+    val name: String,
+    val version: String,
+    val type: String,
+    val category: String,
+    val description: String = "",
+    val origin: String = "builtin", // builtin, official, url
+    val sourceUrl: String? = null,
+    val sha256: String? = null,
+    val enabled: Boolean = true,
+    val order: Int = 0,
+    val file: String = "",
+    val metadataOnly: Boolean = false,
+    val reverseSearchCategory: String? = null,
+)
+
+@Serializable
+data class SourceUpdateCandidate(
+    val key: String,
+    val name: String,
+    val currentVersion: String,
+    val newVersion: String,
+    val minAppVersion: String,
+    val downloadUrl: String,
+    val sha256: String,
+    val channel: String,
 )
 
 @Serializable
@@ -323,6 +395,16 @@ enum class DownloadStatus {
 }
 
 @Serializable
+data class SubscriptionItem(
+    val sourceKey: String,
+    val target: String,
+    val label: String,
+    val dimension: String = "posts",
+    val enabled: Boolean = true,
+    val notify: Boolean = true,
+)
+
+@Serializable
 data class LibraryDocument(
     val version: Int = 1,
     val categories: List<FavoriteCategory> = listOf(FavoriteCategory("default", "默认收藏", 0)),
@@ -348,36 +430,111 @@ data class DownloadsDocument(
 )
 
 @Serializable
+data class SubscriptionsDocument(
+    val version: Int = 1,
+    val items: List<SubscriptionItem> = emptyList(),
+)
+
+@Serializable
+data class BlockPresetState(
+    val on: Boolean = false,
+    val title: Boolean = false,
+    val strong: Boolean = false,
+)
+
+@Serializable
+data class BackupFileInfo(
+    val name: String,
+    val path: String,
+    val sizeBytes: Long,
+    val createdAt: Long,
+    val origin: String,
+)
+
+@Serializable
 data class AppSettingsData(
-    val themeMode: Int = 0, // 0=System, 1=Light, 2=Dark
+    // 外观
+    val themeMode: Int = 2, // 0=跟随, 1=浅色, 2=深色 (原版默认深色)
     val useMonet: Boolean = false,
-    val accentColorIndex: Int = 0, // 0=Terracotta 0xFFC96442
+    val accentColorIndex: Int = 0, // 0=陶土 0xFFC96442
     val useGlassEffect: Boolean = true,
     val pureBlackDark: Boolean = false,
-    val language: String = "zh-Hans",
+    val language: String = "", // ""=跟随系统, zh-Hans, zh-Hant, ja, ko, en, es, ru, ar
+    val homeCategories: List<String> = emptyList(), // 空列表=全部发现分类
+    val gridColumns: Int = 0, // 0=自动, 2, 3, 4
+    val refreshRate: Int = 0, // 0=自动最高刷新率
+    val domainOrder: List<String> = SourceCategory.defaultOrderKeys,
+
+    // 阅读与短视频
+    val readerMode: Int = 0, // 0=条漫纵向, 1=LTR翻页, 2=RTL日漫翻页
+    val keepScreenOn: Boolean = true,
+    val volumeKeyPaging: Boolean = true,
+    val tapToPage: Boolean = true,
+    val preloadPages: Int = 4,
+    val shortVideoPreloadCount: Int = 2,
+    val shortVideoRetainedCount: Int = 2,
+
+    // 书架与下载
+    val libraryUpdateHours: Int = 0, // 0, 6, 12, 24, 48, 168
+    val updateOnlyMultiChapter: Boolean = true,
+    val updateSkipUnread: Boolean = false,
+    val updateSkipNotStarted: Boolean = false,
+    val askCategoryOnFavorite: Boolean = false,
+    val libraryDisplayGrid: Boolean = true,
+    val downloadWifiOnly: Boolean = false,
+    val autoDownloadNew: Boolean = false,
+    val deleteAfterRead: Boolean = false,
+    val downloadSiteConcurrency: Int = 3,
+    val downloadTaskConcurrency: Int = 1,
+    val downloadConcurrency: Int = 3,
+
+    // 搜索与翻译
+    val autoTranslateContent: Boolean = false,
+    val translateEngine: String = "google",
+    val translateTargets: List<String> = listOf("zh-CN", "zh-TW", "ja", "ko", "en", "es", "ru", "ar"),
+    val tagDownloadReminders: Boolean = true,
+
+    // 网络
+    val dataSavingMode: String = "off", // off, standard, super
+    val proxy: String = "",
+    val imageConcurrency: Int = 6,
+
+    // 隐私与安全
     val adultConfirmed: Boolean = false,
     val onboarded: Boolean = false,
     val incognito: Boolean = false,
     val blurCovers: Boolean = false,
     val secureScreen: Boolean = false,
     val appLock: Boolean = false,
-    val readerMode: Int = 0, // 0=Vertical, 1=PagedLTR, 2=PagedRTL
-    val keepScreenOn: Boolean = true,
-    val volumeKeyPaging: Boolean = true,
-    val tapToPage: Boolean = true,
-    val preloadPages: Int = 4,
-    val dataSavingMode: String = "off",
-    val proxy: String = "",
-    val imageConcurrency: Int = 6,
-    val downloadWifiOnly: Boolean = false,
-    val askCategoryOnFavorite: Boolean = false,
-    val libraryDisplayGrid: Boolean = true,
-    val homeDimension: String = "all", // all, twoD, threeD
-    val homeMedia: String = "all", // all, image, video, voice, other
-    val enabledSources: List<String> = listOf("nhentai", "pixiv", "jm", "ehentai", "wnacg", "hanime1", "missav", "hentaiasmr", "danbooru"),
+    val appLockAfter: Int = 0, // 0=立即, 60, 300, 900
+
+    // 订阅与通知
+    val subscriptionUpdateHours: Int = 6,
+    val subscriptionNotifications: Boolean = false,
+    val subscriptionNotificationPreview: Boolean = false,
+
+    // 内容过滤
     val blockedTags: List<String> = emptyList(),
+    val blockedWorks: Map<String, String> = emptyMap(),
+    val blockedAuthors: Map<String, String> = emptyMap(),
+    val blockPresets: Map<String, BlockPresetState> = emptyMap(),
+
+    // 站点、更新与备份
+    val homeDimension: String = "all", // all, twoD, threeD
+    val homeMedia: String = "all",     // all, image, video, voice, other
+    val enabledSources: List<String> = listOf("nhentai", "pixiv", "jm", "ehentai", "wnacg", "danbooru", "hanime1", "missav", "hentaiasmr"),
+    val disabledOfficialSources: List<String> = emptyList(),
+    val autoSourceUpdates: Boolean = true,
+    val autoAppUpdates: Boolean = true,
+    val lastSourceUpdate: Long = 0L,
+    val autoBackupHours: Int = 24, // 0, 12, 24, 72, 168
+    val autoBackupKeep: Int = 3,   // 1, 2, 3, 5, 10
+    val lastAutoBackup: Long = 0L,
+    val debugLogging: Boolean = false,
+    val persistentLogging: Boolean = false,
+    val logRedacted: Boolean = true,
     val searchHistory: List<String> = emptyList(),
-    val jsonExtras: Map<String, JsonElement> = emptyMap(),
+    val sourceSettings: Map<String, Map<String, String>> = emptyMap(),
 )
 
 enum class AccentPreset(val label: String, val colorLong: Long) {
