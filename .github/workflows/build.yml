@@ -49,7 +49,8 @@ jobs:
               -dname "CN=HentaiParkMiuix, OU=Dev, O=HentaiPark, L=Unknown, S=Unknown, C=US"
             BUILD_TOOLS=$(ls -d "${ANDROID_SDK_ROOT:-${ANDROID_HOME}}"/build-tools/* | sort -V | tail -n 1)
             "$BUILD_TOOLS/zipalign" -P 16 -p 4 "$RELEASE_APK" "$RUNNER_TEMP/aligned.apk"
-            "$BUILD_TOOLS/apksigner" sign --ks "$KEYSTORE" --ks-pass pass:android --key-pass pass:android \
+            "$BUILD_TOOLS/apksigner" sign --alignment-preserved --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true \
+              --ks "$KEYSTORE" --ks-pass pass:android --key-pass pass:android \
               --out "$SIGNED_APK" "$RUNNER_TEMP/aligned.apk"
             "$BUILD_TOOLS/zipalign" -c -P 16 4 "$SIGNED_APK"
             rm -f "$KEYSTORE" "$RUNNER_TEMP/aligned.apk"
