@@ -81,6 +81,11 @@ class PartitionCookieJar : CookieJar {
         return loadCookies(partition, url).joinToString("; ") { "${it.name}=${it.value}" }
     }
 
+    fun getMap(partition: String, urlString: String): Map<String, String> {
+        val url = urlString.toHttpUrlOrNull() ?: return emptyMap()
+        return loadCookies(partition, url).associate { it.name to it.value }
+    }
+
     fun clear(partition: String, urlString: String?) {
         if (urlString.isNullOrBlank()) {
             partitions.remove(partition)

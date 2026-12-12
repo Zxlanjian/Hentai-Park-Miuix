@@ -1150,6 +1150,7 @@ fun SourceSettingsScreen(
     container: AppContainer,
     onBack: () -> Unit,
     onOpenSource: (String) -> Unit,
+    onOpenWebLogin: (sourceKey: String, url: String, isLogin: Boolean) -> Unit,
 ) {
     val settings by container.settings.collectAsState()
     val allPlugins by container.plugins.collectAsState()
@@ -1159,13 +1160,19 @@ fun SourceSettingsScreen(
     val backdrop = rememberParkBackdrop()
 
     var manifest by remember { mutableStateOf<SourceManifest?>(null) }
+    var accountStatus by remember { mutableStateOf<com.hentaipark.hentai_park.miuix.model.AccountStatus?>(null) }
     var statusText by remember { mutableStateOf<String?>(null) }
+    var showLoginDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(sourceKey) {
         plugin?.let { p ->
             runCatching {
-                container.jsEngine.ensureLoaded(p.key, p.file.ifBlank { "${p.key}.js" })
-            }.onSuccess { manifest = it }
+                val m = container.jsEngine.ensureLoaded(p.key, p.file.ifBlank { "${p.key}.js" })
+                manifest = m
+                if (m.account != null) {
+                    accountStatus = container.jsEngine.accountStatus(p.key, p.file.ifBlank { "${p.key}.js" })
+                }
+            }
         }
     }
 
@@ -1297,6 +1304,54 @@ fun SourceSettingsScreen(
                     }
                 }
 
+                val accDef = manifest?.account
+                if (accDef != null) {
+                    item(key = "account_card") {
+                        SmallTitle(text = accDef.title ?: "站点账号")
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp)
+                                .padding(bottom = 12.dp),
+                        ) {
+                            val st = accountStatus
+                            if (st?.loggedIn == true) {
+                                ArrowPreference(
+                                    title = st.name.ifBlank { "已登录" },
+                                    summary = "点击退出当前站点账号并清除 Cookie",
+                                    onClick = {
+                                        val p = plugin ?: return@ArrowPreference
+                                        scope.launch {
+                                            container.jsEngine.accountLogout(p.key, p.file.ifBlank { "${p.key}.js" })
+                                            accountStatus = com.hentaipark.hentai_park.miuix.model.AccountStatus(loggedIn = false)
+                                            statusText = "已退出账号"
+                                        }
+                                    },
+                                )
+                            } else {
+                                if (!accDef.loginUrl.isNullOrBlank()) {
+                                    ArrowPreference(
+                                        title = "网页登录",
+                                        summary = accDef.hint ?: "在内置浏览器中登录并自动导入 Cookie",
+                                        onClick = {
+                                            onOpenWebLogin(sourceKey, accDef.loginUrl, true)
+                                        },
+                                    )
+                                }
+                                ArrowPreference(
+                                    title = if (accDef.type == "cookies") "手动填入 Cookie / 凭据" else "账号密码登录",
+                                    summary = if (accDef.fields.isNotEmpty()) {
+                                        accDef.fields.joinToString(" / ") { it.label.ifBlank { it.key } }
+                                    } else {
+                                        "填入 Cookie 值完成登录"
+                                    },
+                                    onClick = { showLoginDialog = true },
+                                )
+                            }
+                        }
+                    }
+                }
+
                 item(key = "maintenance") {
                     SmallTitle(text = "维护")
                     Card(
@@ -1305,6 +1360,14 @@ fun SourceSettingsScreen(
                             .padding(horizontal = 12.dp)
                             .padding(bottom = 12.dp),
                     ) {
+                        val homepageUrl = manifest?.homepage
+                        if (!homepageUrl.isNullOrBlank()) {
+                            ArrowPreference(
+                                title = "打开站点验证页 (Cloudflare / 年龄确认)",
+                                summary = homepageUrl,
+                                onClick = { onOpenWebLogin(sourceKey, homepageUrl, false) },
+                            )
+                        }
                         ArrowPreference(
                             title = "清除此站点 Cookie",
                             onClick = {
@@ -1338,6 +1401,56 @@ fun SourceSettingsScreen(
                         }
                     }
                 }
+            }
+        }
+    }
+
+    val accDef = manifest?.account
+    val fieldStates = remember(accDef) {
+        (accDef?.fields?.takeIf { it.isNotEmpty() } ?: listOf(
+            com.hentaipark.hentai_park.miuix.model.AccountFieldDef("cookie", "Cookie / PHPSESSID", "粘贴 Cookie 值"),
+        )).associate { it.key to androidx.compose.foundation.text.input.TextFieldState() }
+    }
+    OverlayDialog(
+        show = showLoginDialog && accDef != null,
+        title = accDef?.title ?: "登录 ${plugin?.name ?: sourceKey}",
+        summary = accDef?.hint,
+        onDismissRequest = { showLoginDialog = false },
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            val defs = accDef?.fields?.takeIf { it.isNotEmpty() } ?: listOf(
+                com.hentaipark.hentai_park.miuix.model.AccountFieldDef("cookie", "Cookie 值", "粘贴登录凭据"),
+            )
+            defs.forEach { f ->
+                val state = fieldStates[f.key] ?: return@forEach
+                TextField(
+                    state = state,
+                    label = f.label.ifBlank { f.key },
+                    useLabelAsPlaceholder = true,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                TextButton(text = "取消", onClick = { showLoginDialog = false }, modifier = Modifier.weight(1f))
+                TextButton(
+                    text = "登录",
+                    onClick = {
+                        val values = fieldStates.mapValues { it.value.text.toString().trim() }
+                        showLoginDialog = false
+                        val p = plugin ?: return@TextButton
+                        scope.launch {
+                            runCatching {
+                                container.jsEngine.accountLogin(p.key, p.file.ifBlank { "${p.key}.js" }, values)
+                            }.onSuccess { name ->
+                                accountStatus = container.jsEngine.accountStatus(p.key, p.file.ifBlank { "${p.key}.js" })
+                                statusText = if (name.isNotBlank()) "登录成功：$name" else "登录成功"
+                            }.onFailure { err ->
+                                statusText = "登录失败：${err.message}"
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                    modifier = Modifier.weight(1f),
+                )
             }
         }
     }

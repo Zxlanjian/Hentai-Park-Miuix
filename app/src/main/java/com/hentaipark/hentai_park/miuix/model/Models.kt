@@ -113,6 +113,36 @@ data class SourceSettingDef(
 )
 
 @Serializable
+data class AccountFieldDef(
+    val key: String,
+    val label: String = "",
+    val hint: String? = null,
+    val secret: Boolean = false,
+    val optional: Boolean = false,
+)
+
+@Serializable
+data class AccountDef(
+    val type: String = "cookies", // cookies, password, session
+    val title: String? = null,
+    val hint: String? = null,
+    val loginUrl: String? = null,
+    val loginDomains: List<String> = emptyList(),
+    val cookieUrl: String? = null,
+    val requiredCookies: List<String> = emptyList(),
+    val localStorageKeys: List<String> = emptyList(),
+    val fields: List<AccountFieldDef> = emptyList(),
+    val required: Boolean = false,
+)
+
+@Serializable
+data class AccountStatus(
+    val loggedIn: Boolean = false,
+    val configured: Boolean = false,
+    val name: String = "",
+)
+
+@Serializable
 data class SourceManifest(
     val key: String,
     val name: String,
@@ -130,6 +160,7 @@ data class SourceManifest(
     val searchHint: String? = null,
     val searchFilters: List<FilterDef> = emptyList(),
     val settings: List<SourceSettingDef> = emptyList(),
+    val account: AccountDef? = null,
     val capabilities: SourceCapabilities = SourceCapabilities(),
     val imageHeaders: Map<String, String> = emptyMap(),
     val metadataOnly: Boolean = false,
@@ -454,7 +485,7 @@ data class BackupFileInfo(
 @Serializable
 data class AppSettingsData(
     // 外观
-    val themeMode: Int = 2, // 0=跟随, 1=浅色, 2=深色 (原版默认深色)
+    val themeMode: Int = 1, // 0=跟随, 1=浅色(白色), 2=深色
     val useMonet: Boolean = false,
     val accentColorIndex: Int = 0, // 0=陶土 0xFFC96442
     val useGlassEffect: Boolean = true,

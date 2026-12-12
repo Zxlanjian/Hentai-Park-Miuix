@@ -149,6 +149,46 @@ class JsSourceEngine(
         return envelope["value"] ?: JsonNull
     }
 
+    suspend fun accountLogin(key: String, scriptPath: String, values: Map<String, String>): String {
+        val obj = buildJsonObject {
+            values.forEach { (k, v) -> put(k, JsonPrimitive(v)) }
+        }
+        val res = invoke(key, scriptPath, "account.login", listOf(obj))
+        val name = (res as? JsonObject)?.get("name")?.jsonPrimitive?.content ?: ""
+        return name
+    }
+
+    suspend fun accountLogout(key: String, scriptPath: String) {
+        runCatching { invoke(key, scriptPath, "account.logout", emptyList()) }
+        httpService.cookieJar.clear(key, null)
+    }
+
+    suspend fun accountStatus(key: String, scriptPath: String): com.hentaipark.hentai_park.miuix.model.AccountStatus {
+        val manifest = ensureLoaded(key, scriptPath)
+        if (manifest.account == null) return com.hentaipark.hentai_park.miuix.model.AccountStatus()
+        val res = runCatching { invoke(key, scriptPath, "account.status", emptyList()) }.getOrNull()
+        val obj = res as? JsonObject ?: return com.hentaipark.hentai_park.miuix.model.AccountStatus()
+        return com.hentaipark.hentai_park.miuix.model.AccountStatus(
+            loggedIn = obj["loggedIn"]?.jsonPrimitive?.booleanOrNull ?: false,
+            configured = obj["configured"]?.jsonPrimitive?.booleanOrNull ?: false,
+            name = obj["name"]?.jsonPrimitive?.content ?: "",
+        )
+    }
+
+    suspend fun textChapter(key: String, scriptPath: String, workId: String, chapterId: String?): Pair<String, List<String>> {
+        val args = if (chapterId != null) {
+            listOf(JsonPrimitive(workId), JsonPrimitive(chapterId))
+        } else {
+            listOf(JsonPrimitive(workId))
+        }
+        val res = invoke(key, scriptPath, "textChapter", args).jsonObject
+        val title = res["title"]?.jsonPrimitive?.content ?: ""
+        val paragraphs = (res["paragraphs"] as? JsonArray)?.mapNotNull {
+            (it as? JsonPrimitive)?.content
+        } ?: emptyList()
+        return title to paragraphs
+    }
+
     suspend fun loadFeed(
         key: String,
         scriptPath: String,
@@ -295,7 +335,12 @@ class JsSourceEngine(
                                 val args = obj?.get("args") as? JsonObject
                                 val urlStr = args?.get("url")?.jsonPrimitive?.content ?: ""
                                 when (op) {
-                                    "get" -> JsonPrimitive(httpService.cookieJar.getHeader(key, urlStr))
+                                    "get" -> {
+                                        val map = httpService.cookieJar.getMap(key, urlStr)
+                                        buildJsonObject {
+                                            map.forEach { (ck, cv) -> put(ck, JsonPrimitive(cv)) }
+                                        }
+                                    }
                                     "clear" -> {
                                         httpService.cookieJar.clear(key, urlStr.ifBlank { null })
                                         JsonPrimitive(true)
@@ -303,12 +348,19 @@ class JsSourceEngine(
                                     "set" -> {
                                         val httpUrl = urlStr.toHttpUrlOrNull()
                                         val cookiesVal = args?.get("cookies")
-                                        if (httpUrl != null && cookiesVal is JsonArray) {
-                                            val parsed = cookiesVal.mapNotNull { c ->
-                                                val s = c.jsonPrimitive.content
-                                                okhttp3.Cookie.parse(httpUrl, s)
+                                        if (httpUrl != null) {
+                                            val parsed = when (cookiesVal) {
+                                                is JsonArray -> cookiesVal.mapNotNull { c ->
+                                                    okhttp3.Cookie.parse(httpUrl, c.jsonPrimitive.content)
+                                                }
+                                                is JsonObject -> cookiesVal.entries.mapNotNull { (ck, cv) ->
+                                                    okhttp3.Cookie.parse(httpUrl, "$ck=${cv.jsonPrimitive.content}; Path=/")
+                                                }
+                                                else -> emptyList()
                                             }
-                                            httpService.cookieJar.saveCookies(key, httpUrl, parsed)
+                                            if (parsed.isNotEmpty()) {
+                                                httpService.cookieJar.saveCookies(key, httpUrl, parsed)
+                                            }
                                         }
                                         JsonPrimitive(true)
                                     }
@@ -504,6 +556,32 @@ class JsSourceEngine(
             )
         } ?: emptyList()
 
+        val accObj = obj["account"] as? JsonObject
+        val accountDef = accObj?.let { a ->
+            val fields = (a["fields"] as? JsonArray)?.mapNotNull { el ->
+                val f = el as? JsonObject ?: return@mapNotNull null
+                com.hentaipark.hentai_park.miuix.model.AccountFieldDef(
+                    key = f["key"]?.jsonPrimitive?.content ?: return@mapNotNull null,
+                    label = f["label"]?.jsonPrimitive?.content ?: "",
+                    hint = f["hint"]?.jsonPrimitive?.content,
+                    secret = f["secret"]?.jsonPrimitive?.booleanOrNull ?: (f["type"]?.jsonPrimitive?.content == "password"),
+                    optional = f["optional"]?.jsonPrimitive?.booleanOrNull ?: false,
+                )
+            } ?: emptyList()
+            com.hentaipark.hentai_park.miuix.model.AccountDef(
+                type = a["type"]?.jsonPrimitive?.content ?: "cookies",
+                title = a["title"]?.jsonPrimitive?.content,
+                hint = a["hint"]?.jsonPrimitive?.content,
+                loginUrl = a["loginUrl"]?.jsonPrimitive?.content,
+                loginDomains = (a["loginDomains"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.content } ?: emptyList(),
+                cookieUrl = a["cookieUrl"]?.jsonPrimitive?.content,
+                requiredCookies = (a["requiredCookies"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.content } ?: emptyList(),
+                localStorageKeys = (a["localStorageKeys"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.content } ?: emptyList(),
+                fields = fields,
+                required = a["required"]?.jsonPrimitive?.booleanOrNull ?: false,
+            )
+        }
+
         val capsObj = obj["capabilities"] as? JsonObject
         val caps = SourceCapabilities(
             search = capsObj?.get("search")?.jsonPrimitive?.booleanOrNull ?: false,
@@ -539,6 +617,7 @@ class JsSourceEngine(
             searchHint = obj["searchHint"]?.jsonPrimitive?.content,
             searchFilters = filters,
             settings = sourceSettings,
+            account = accountDef,
             capabilities = caps,
             imageHeaders = parseHeadersMap(obj["imageHeaders"]),
             metadataOnly = obj["metadataOnly"]?.jsonPrimitive?.booleanOrNull ?: false,

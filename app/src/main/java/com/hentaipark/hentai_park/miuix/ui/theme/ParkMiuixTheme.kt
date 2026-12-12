@@ -61,7 +61,7 @@ fun ParkMiuixTheme(
                 isDark = isDark,
             )
         } else {
-            val light = parkWarmLightColors(seedColor)
+            val light = parkPureWhiteLightColors(seedColor)
             val dark = parkWarmDarkColors(seedColor, pureBlack = settings.pureBlackDark)
             val mode = when (settings.themeMode) {
                 1 -> ColorSchemeMode.Light
@@ -120,24 +120,24 @@ fun rememberParkBackdrop(enabled: Boolean = LocalGlassEnabled.current): LayerBac
     return rememberLayerBackdrop(backgroundColor = MiuixTheme.colorScheme.surface)
 }
 
-private fun parkWarmLightColors(accent: Color): Colors {
+private fun parkPureWhiteLightColors(accent: Color): Colors {
     return lightColorScheme(
         primary = accent,
         onPrimary = Color.White,
         primaryVariant = accent.copy(alpha = 0.85f),
         onPrimaryVariant = Color.White,
-        primaryContainer = accent.copy(alpha = 0.16f),
+        primaryContainer = accent.copy(alpha = 0.14f),
         onPrimaryContainer = accent,
-        background = Color(0xFFF5F3EF),
-        onBackground = Color(0xFF1F1E1C),
-        surface = Color(0xFFF5F3EF),
-        onSurface = Color(0xFF1F1E1C),
-        surfaceContainer = Color(0xFFFFFFFF),
-        onSurfaceContainer = Color(0xFF1F1E1C),
-        surfaceContainerHigh = Color(0xFFEFEDE8),
-        surfaceContainerHighest = Color(0xFFE4E1DA),
-        outline = Color(0xFF827C72),
-        dividerLine = Color(0xFFE0DCD4),
+        background = Color(0xFFFFFFFF),
+        onBackground = Color(0xFF1A1A1A),
+        surface = Color(0xFFFFFFFF),
+        onSurface = Color(0xFF1A1A1A),
+        surfaceContainer = Color(0xFFF6F6F7),
+        onSurfaceContainer = Color(0xFF1A1A1A),
+        surfaceContainerHigh = Color(0xFFEEEEF0),
+        surfaceContainerHighest = Color(0xFFE4E4E7),
+        outline = Color(0xFF8A8A8E),
+        dividerLine = Color(0xFFE5E5EA),
     )
 }
 

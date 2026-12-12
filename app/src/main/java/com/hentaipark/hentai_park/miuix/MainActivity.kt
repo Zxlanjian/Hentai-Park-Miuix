@@ -63,6 +63,7 @@ import com.hentaipark.hentai_park.miuix.ui.screens.SourceBrowseScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.SourceSettingsScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.StorageScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.SubscriptionsScreen
+import com.hentaipark.hentai_park.miuix.ui.screens.WebVerifyScreen
 import com.hentaipark.hentai_park.miuix.ui.theme.LocalGlassEnabled
 import com.hentaipark.hentai_park.miuix.ui.theme.ParkMiuixTheme
 import com.hentaipark.hentai_park.miuix.ui.theme.rememberParkBackdrop
@@ -229,6 +230,8 @@ private fun ParkRoot(container: AppContainer) {
                     onBack = { pop() },
                     onOpenSearch = { sk -> pushUnique(Route.Search(sk, "", null)) },
                     onOpenDetail = { sk, wid -> pushUnique(Route.Detail(sk, wid)) },
+                    onOpenSourceSettings = { sk -> pushUnique(Route.SourceSettings(sk)) },
+                    onOpenWebLogin = { sk, url, isLogin -> pushUnique(Route.WebVerify(sk, url, isLogin)) },
                 )
             }
 
@@ -294,6 +297,17 @@ private fun ParkRoot(container: AppContainer) {
                     container = container,
                     onBack = { pop() },
                     onOpenSource = { sk -> pushUnique(Route.SourceBrowse(sk)) },
+                    onOpenWebLogin = { sk, url, isLogin -> pushUnique(Route.WebVerify(sk, url, isLogin)) },
+                )
+            }
+
+            entry<Route.WebVerify>(swipeDismiss = NavSwipeDirection.LeftToRight) { route ->
+                WebVerifyScreen(
+                    sourceKey = route.sourceKey,
+                    targetUrl = route.url,
+                    isLoginMode = route.isLogin,
+                    container = container,
+                    onDone = { pop() },
                 )
             }
 

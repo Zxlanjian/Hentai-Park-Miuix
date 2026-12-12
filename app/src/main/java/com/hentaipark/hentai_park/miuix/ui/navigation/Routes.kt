@@ -51,6 +51,13 @@ sealed interface Route : NavKey {
     data class SourceSettings(val sourceKey: String) : Route
 
     @Serializable
+    data class WebVerify(
+        val sourceKey: String,
+        val url: String,
+        val isLogin: Boolean = true,
+    ) : Route
+
+    @Serializable
     data object Blocklist : Route
 
     @Serializable

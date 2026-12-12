@@ -67,6 +67,7 @@ import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Add
 import top.yukonga.miuix.kmp.icon.symbol.Search
+import top.yukonga.miuix.kmp.icon.symbol.Settings
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
@@ -277,12 +278,15 @@ fun SourceBrowseScreen(
     onBack: () -> Unit,
     onOpenSearch: (String) -> Unit,
     onOpenDetail: (String, String) -> Unit,
+    onOpenSourceSettings: (String) -> Unit,
+    onOpenWebLogin: (sourceKey: String, url: String, isLogin: Boolean) -> Unit,
 ) {
     val settings by container.settings.collectAsState()
     val entry = remember(sourceKey) { container.findSource(sourceKey) }
     val scope = rememberCoroutineScope()
 
     var manifest by remember { mutableStateOf<SourceManifest?>(null) }
+    var accountStatus by remember { mutableStateOf<com.hentaipark.hentai_park.miuix.model.AccountStatus?>(null) }
     var selectedFeedKey by remember { mutableStateOf<String?>(null) }
     var items by remember { mutableStateOf<List<WorkItem>>(emptyList()) }
     var page by remember { mutableIntStateOf(1) }
@@ -301,6 +305,9 @@ fun SourceBrowseScreen(
             runCatching {
                 val m = container.jsEngine.ensureLoaded(src.key, src.file)
                 manifest = m
+                if (m.account != null) {
+                    accountStatus = container.jsEngine.accountStatus(src.key, src.file)
+                }
                 val fk = feedKey ?: m.defaultFeed ?: m.feeds.firstOrNull()?.key
                 selectedFeedKey = fk
                 container.jsEngine.loadFeed(src.key, src.file, fk, targetPage)
@@ -334,6 +341,12 @@ fun SourceBrowseScreen(
                         onClick = { onOpenSearch(sourceKey) },
                         glassContext = glassActive,
                     )
+                    ParkBarIconButton(
+                        symbol = top.yukonga.miuix.kmp.icon.MiuixIcons.Symbol.Settings,
+                        contentDescription = "站点设置与账号",
+                        onClick = { onOpenSourceSettings(sourceKey) },
+                        glassContext = glassActive,
+                    )
                 },
             )
         },
@@ -349,6 +362,49 @@ fun SourceBrowseScreen(
                 .background(MiuixTheme.colorScheme.surface)
                 .padding(top = innerPadding.calculateTopPadding() + 4.dp),
         ) {
+            val accDef = manifest?.account
+            if (accDef != null) {
+                val st = accountStatus
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    onClick = {
+                        if (st?.loggedIn == true) {
+                            onOpenSourceSettings(sourceKey)
+                        } else if (!accDef.loginUrl.isNullOrBlank()) {
+                            onOpenWebLogin(sourceKey, accDef.loginUrl, true)
+                        } else {
+                            onOpenSourceSettings(sourceKey)
+                        }
+                    },
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (st?.loggedIn == true) {
+                                "已登录：${st.name.ifBlank { "账号正常" }}"
+                            } else {
+                                accDef.hint ?: "点击登录 ${manifest?.name ?: sourceKey} 账号"
+                            },
+                            style = MiuixTheme.textStyles.footnote1,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = if (st?.loggedIn == true) "账号管理" else "去登录",
+                            style = MiuixTheme.textStyles.footnote1,
+                            color = MiuixTheme.colorScheme.primary,
+                        )
+                    }
+                }
+            }
             val feeds = manifest?.feeds.orEmpty()
             if (feeds.isNotEmpty()) {
                 LazyRow(
