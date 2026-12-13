@@ -81,7 +81,12 @@ class AppContainer(private val context: Context) {
     val downloadsDir = File(context.filesDir, "park_downloads").apply { mkdirs() }
 
     val httpService = HttpService()
-    val jsEngine = JsSourceEngine(context, httpService) { key -> settings.value.sourceSettings[key].orEmpty() }
+    val jsEngine = JsSourceEngine(
+        context = context,
+        httpService = httpService,
+        sourceSettings = { key -> settings.value.sourceSettings[key].orEmpty() },
+        adultConfirmed = { settings.value.adultConfirmed },
+    )
     val backupService by lazy { BackupService(context, this) }
     val sourceUpdater by lazy { SourceUpdaterService(context, httpService, this) }
 

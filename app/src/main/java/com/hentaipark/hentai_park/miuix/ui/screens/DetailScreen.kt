@@ -1,12 +1,12 @@
 package com.hentaipark.hentai_park.miuix.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,7 +28,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -55,6 +54,7 @@ import com.hentaipark.hentai_park.miuix.ui.components.ParkConfirmationAction
 import com.hentaipark.hentai_park.miuix.ui.components.ParkAdaptiveTopBar
 import com.hentaipark.hentai_park.miuix.ui.components.ParkBarIconButton
 import com.hentaipark.hentai_park.miuix.ui.components.ParkCoverImage
+import com.hentaipark.hentai_park.miuix.ui.components.ParkInlineAction
 import com.hentaipark.hentai_park.miuix.ui.components.ParkTagPill
 import com.hentaipark.hentai_park.miuix.ui.components.WorkCoverTile
 import com.hentaipark.hentai_park.miuix.ui.theme.LocalGlassEnabled
@@ -78,12 +78,8 @@ import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Bookmark
 import top.yukonga.miuix.kmp.icon.symbol.Bookmarked
 import top.yukonga.miuix.kmp.icon.symbol.Download
-import top.yukonga.miuix.kmp.icon.symbol.Favorites
-import top.yukonga.miuix.kmp.icon.symbol.FavoritesFill
 import top.yukonga.miuix.kmp.icon.symbol.More
 import top.yukonga.miuix.kmp.icon.symbol.Play
-import top.yukonga.miuix.kmp.icon.symbol.Profile
-import top.yukonga.miuix.kmp.icon.symbol.Refresh
 import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
@@ -334,13 +330,13 @@ fun DetailScreen(
 
                         // Action Bar (Primary Read + Favorite + Download + Comments)
                         item(key = "actions") {
-                            Row(
+                            FlowRow(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 12.dp)
                                     .padding(bottom = 12.dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Button(
                                     onClick = {
@@ -359,33 +355,28 @@ fun DetailScreen(
                                         onOpenReader(d.sourceKey, d.id, startChapterId, d.title)
                                     },
                                     colors = ButtonDefaults.buttonColorsPrimary(),
-                                    modifier = Modifier.weight(1f),
+                                    minHeight = 48.dp,
+                                    insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    // 按完整文案估算所需宽度，空间不足时将右侧图标整组换行。
+                                    modifier = Modifier.weight(1f).width(IntrinsicSize.Max),
                                 ) {
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Icon(
-                                            painter = rememberSymbolPainter(MiuixIcons.Symbol.Play),
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp),
-                                            tint = MiuixTheme.colorScheme.onPrimary,
-                                        )
-                                        Text(
-                                            text = "开始阅读",
-                                            color = MiuixTheme.colorScheme.onPrimary,
-                                        )
-                                    }
+                                    Icon(
+                                        painter = rememberSymbolPainter(MiuixIcons.Symbol.Play),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                        tint = MiuixTheme.colorScheme.onPrimary,
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("开始阅读", style = MiuixTheme.textStyles.button)
                                 }
 
-                                Box(
-                                    modifier = Modifier
-                                        .size(46.dp)
-                                        .clip(CircleShape)
-                                        .background(MiuixTheme.colorScheme.surfaceContainerHigh),
-                                    contentAlignment = Alignment.Center,
+                                Row(
+                                    modifier = Modifier.align(Alignment.CenterVertically),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     IconButton(
+                                        modifier = Modifier.size(48.dp),
+                                        backgroundColor = MiuixTheme.colorScheme.secondaryVariant,
                                         onClick = {
                                             scope.launch {
                                                 val added = container.toggleFavorite(d)
@@ -397,21 +388,14 @@ fun DetailScreen(
                                             painter = rememberSymbolPainter(
                                                 if (isFavorited) MiuixIcons.Symbol.Bookmarked else MiuixIcons.Symbol.Bookmark,
                                             ),
-                                            contentDescription = "收藏",
+                                            contentDescription = if (isFavorited) "取消收藏" else "收藏作品",
                                             modifier = Modifier.size(22.dp),
-                                            tint = if (isFavorited) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
+                                            tint = if (isFavorited) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSecondaryVariant,
                                         )
                                     }
-                                }
-
-                                Box(
-                                    modifier = Modifier
-                                        .size(46.dp)
-                                        .clip(CircleShape)
-                                        .background(MiuixTheme.colorScheme.surfaceContainerHigh),
-                                    contentAlignment = Alignment.Center,
-                                ) {
                                     IconButton(
+                                        modifier = Modifier.size(48.dp),
+                                        backgroundColor = MiuixTheme.colorScheme.secondaryVariant,
                                         onClick = {
                                             val entry = sourceEntry ?: return@IconButton
                                             statusBanner = "正在解析章节并加入下载…"
@@ -444,18 +428,12 @@ fun DetailScreen(
                                             painter = rememberSymbolPainter(MiuixIcons.Symbol.Download),
                                             contentDescription = "下载",
                                             modifier = Modifier.size(22.dp),
+                                            tint = MiuixTheme.colorScheme.onSecondaryVariant,
                                         )
                                     }
-                                }
-
-                                Box(
-                                    modifier = Modifier
-                                        .size(46.dp)
-                                        .clip(CircleShape)
-                                        .background(MiuixTheme.colorScheme.surfaceContainerHigh),
-                                    contentAlignment = Alignment.Center,
-                                ) {
                                     IconButton(
+                                        modifier = Modifier.size(48.dp),
+                                        backgroundColor = MiuixTheme.colorScheme.secondaryVariant,
                                         onClick = {
                                             showCommentsSheet = true
                                             val entry = sourceEntry ?: return@IconButton
@@ -476,6 +454,7 @@ fun DetailScreen(
                                             painter = rememberSymbolPainter(MiuixIcons.Symbol.More),
                                             contentDescription = "评论",
                                             modifier = Modifier.size(22.dp),
+                                            tint = MiuixTheme.colorScheme.onSecondaryVariant,
                                         )
                                     }
                                 }
@@ -609,9 +588,10 @@ fun DetailScreen(
                                 ) {
                                     Text(
                                         text = "章节 (${chapters.size})",
+                                        modifier = Modifier.weight(1f),
                                         style = MiuixTheme.textStyles.subtitle,
                                     )
-                                    TextButton(
+                                    ParkInlineAction(
                                         text = if (reverseChapters) "倒序" else "正序",
                                         onClick = { reverseChapters = !reverseChapters },
                                     )
@@ -623,6 +603,7 @@ fun DetailScreen(
                                         .fillMaxWidth()
                                         .padding(horizontal = 12.dp, vertical = 4.dp),
                                     insideMargin = PaddingValues(14.dp),
+                                    showIndication = true,
                                     onClick = {
                                         scope.launch {
                                             container.recordHistory(

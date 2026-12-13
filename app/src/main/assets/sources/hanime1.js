@@ -55,6 +55,7 @@ Park.register({
   icon: 'https://hanime1.me/favicon.ico',
   description: '里番、泡面番与 3D 动画，支持多清晰度在线播放与下载',
   homepage: 'https://hanime1.me',
+  domains: ['hanime1.me', 'hanime1.com'],
   language: 'zh',
   linkPatterns: ['hanime1\\.(?:me|com)/watch\\?v=(\\d+)'],
   idPattern: '^(\\d{1,8})$',
@@ -180,7 +181,7 @@ Park.register({
   async feed(key, req) {
     if (key === 'category') return this.search({keyword: '', page: req.page, cursor: req.cursor, filters: req.options || {}});
     const page = Math.max(1, req.page || 1);
-    const genre = this.genre();
+    const genre = this.genre(req.options?.genre);
     if (key === 'ranking') return this.searchPage({ genre, sort: (req.options && req.options.period) || '本週排行' }, page);
     if (key === 'uploads') return this.searchPage({ genre, sort: '最新上傳' }, page);
     return this.searchPage({ genre, sort: '最新上市' }, page);

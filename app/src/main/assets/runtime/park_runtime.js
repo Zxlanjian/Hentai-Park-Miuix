@@ -148,6 +148,18 @@
     return base + (base.includes('?') ? '&' : '?') + query + fragment;
   }
 
+  function sourceDomains(source) {
+    if (Array.isArray(source.domains) && source.domains.length) return source.domains.map(String);
+    const derived = [];
+    for (const raw of [source.homepage, source.network?.origin, source.account?.cookieUrl, source.account?.loginUrl]) {
+      try {
+        const host = new URL(raw).hostname.toLowerCase();
+        if (host && !derived.includes(host)) derived.push(host);
+      } catch (_) {}
+    }
+    return derived;
+  }
+
   // 所有只读页面和资源共用目的域判断；作品路径、分页身份仍由源判断。
   const url = {
     parse(value, base, domains) {
@@ -167,7 +179,7 @@
       } catch (_) { return null; }
     },
     site(source, value, base = source.BASE || source.homepage) {
-      return url.parse(value, base, source.domains);
+      return url.parse(value, base, sourceDomains(source));
     },
     response(source, response, requested) {
       const target = url.site(source, response.url || requested, requested);
@@ -176,7 +188,7 @@
     },
   };
 
-  function createHttp(source, invocation) {
+  function createHttp(source, invocation, forceRefresh = false) {
     const defaults = source.network || {};
 
     function canBrowserFallback(request) {
@@ -253,6 +265,7 @@
       o.origin = o.origin || ((o.mode === 'browser' || o.mode === 'auto') && url.site(source, o.url)?.origin) || defaults.origin || '';
       o.source = source.key;
       if (invocation !== undefined) o.invocation = invocation;
+      if (forceRefresh && o.method === 'GET') o.forceRefresh = true;
       let res;
       let fallbackAttempted = false;
       try {
@@ -702,7 +715,7 @@
       icon: def.icon || '',
       description: def.description || '',
       homepage: def.homepage || '',
-      domains: Array.isArray(def.domains) ? def.domains.map(String) : [],
+      domains: sourceDomains(def),
       language: def.language || '',
       linkPatterns: def.linkPatterns || [],
       idPattern: def.idPattern || '',
@@ -1313,7 +1326,8 @@
         }
         // Keep the source state shared, but bind HTTP to this invocation even
         // across awaits and nested source methods. Never use a global active ID.
-        const http = invocation === undefined ? entry.def.http : createHttp(entry.def, invocation);
+        const refresh = path === 'feed' && args[1]?.page === 1 && args[1].forceRefresh === true;
+        const http = invocation === undefined ? entry.def.http : createHttp(entry.def, invocation, refresh);
         const chatHttp = invocation === undefined ? entry.def.chatHttp : createChatHttp(entry.def, invocation);
         const receiver = invocation === undefined ? entry.def : new Proxy(entry.def, {
           get: (def, property, receiver) => property === 'http' ? http : property === 'chatHttp' ? chatHttp : Reflect.get(def, property, receiver),

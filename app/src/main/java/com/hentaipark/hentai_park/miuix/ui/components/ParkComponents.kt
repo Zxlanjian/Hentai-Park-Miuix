@@ -1,10 +1,11 @@
 package com.hentaipark.hentai_park.miuix.ui.components
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -25,9 +26,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -39,6 +41,9 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.hentaipark.hentai_park.miuix.model.WorkItem
 import com.hentaipark.hentai_park.miuix.ui.theme.LocalGlassEnabled
+import top.yukonga.miuix.kmp.basic.Badge
+import top.yukonga.miuix.kmp.basic.Button
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Icon
@@ -46,6 +51,7 @@ import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.ScrollBehavior
 import top.yukonga.miuix.kmp.basic.SmallTopAppBar
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TopAppBar
 import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.blur.BlendColorEntry
@@ -60,6 +66,7 @@ import top.yukonga.miuix.kmp.material.GlassShadows
 import top.yukonga.miuix.kmp.symbol.VariableSymbol
 import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.utils.PressFeedbackType
 
 @Composable
 fun ParkAdaptiveTopBar(
@@ -206,32 +213,58 @@ fun ParkTagPill(
     onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val bg = if (selected) {
-        MiuixTheme.colorScheme.primary
+    val colors = if (selected) ButtonDefaults.buttonColorsPrimary() else ButtonDefaults.buttonColors()
+    if (onClick != null) {
+        Button(
+            onClick = onClick,
+            modifier = if (selected) modifier.semantics { this.selected = true } else modifier,
+            colors = colors,
+            minWidth = 0.dp,
+            minHeight = 30.dp,
+            insideMargin = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+        ) {
+            Text(
+                text = text,
+                style = MiuixTheme.textStyles.footnote1,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     } else {
-        MiuixTheme.colorScheme.surfaceContainerHigh
+        Badge(
+            modifier = modifier,
+            containerColor = colors.color,
+            contentColor = colors.contentColor,
+        ) {
+            Text(
+                text = text,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 3.dp),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
-    val fg = if (selected) {
-        MiuixTheme.colorScheme.onPrimary
-    } else {
-        MiuixTheme.colorScheme.onSurface
-    }
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(50))
-            .background(bg)
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = text,
-            style = MiuixTheme.textStyles.footnote1,
-            color = fg,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
+}
+
+@Composable
+internal fun ParkInlineAction(
+    text: String,
+    onClick: () -> Unit,
+    primary: Boolean = true,
+) {
+    TextButton(
+        text = text,
+        onClick = onClick,
+        minWidth = 0.dp,
+        minHeight = 32.dp,
+        insideMargin = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+        textStyle = MiuixTheme.textStyles.footnote1,
+        colors = if (primary) {
+            ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.primary)
+        } else {
+            ButtonDefaults.textButtonColors()
+        },
+    )
 }
 
 @Composable
@@ -286,59 +319,58 @@ fun WorkCoverTile(
     width: Dp? = null,
 ) {
     val aspect = item.coverAspect.toFloat().coerceIn(0.5f, 1.8f)
-    Box(
-        modifier = modifier
-            .then(if (width != null) Modifier.width(width) else Modifier.fillMaxWidth())
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick),
+    Card(
+        modifier = if (width != null) modifier.width(width) else modifier.fillMaxWidth(),
+        cornerRadius = 12.dp,
+        pressFeedbackType = PressFeedbackType.Sink,
+        onClick = onClick,
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(aspect)
-                    .clip(RoundedCornerShape(12.dp)),
-            ) {
-                ParkCoverImage(
-                    url = item.cover,
-                    headers = item.imageHeaders,
-                    contentDescription = item.title,
-                    blurred = blurred,
-                    modifier = Modifier.fillMaxSize(),
-                )
-                if (!item.badge.isNullOrBlank() || item.pages != null || !item.duration.isNullOrBlank()) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .height(38.dp)
-                            .background(
-                                Brush.verticalGradient(
-                                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.58f)),
-                                ),
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(aspect)
+                .clip(RoundedCornerShape(12.dp)),
+        ) {
+            ParkCoverImage(
+                url = item.cover,
+                headers = item.imageHeaders,
+                contentDescription = item.title,
+                blurred = blurred,
+                modifier = Modifier.fillMaxSize(),
+            )
+            val metaText = item.badge?.takeIf { it.isNotBlank() }
+                ?: item.duration?.takeIf { it.isNotBlank() }
+                ?: item.pages?.let { "${it}P" }
+            if (!metaText.isNullOrBlank()) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(38.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.58f)),
                             ),
-                    )
-                }
-                val metaText = item.badge
-                    ?: item.duration
-                    ?: item.pages?.let { "${it}P" }
-                if (!metaText.isNullOrBlank()) {
-                    Text(
-                        text = metaText,
-                        style = MiuixTheme.textStyles.footnote2,
-                        color = Color.White,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
-                    )
-                }
+                        ),
+                )
+                Text(
+                    text = metaText,
+                    style = MiuixTheme.textStyles.footnote2,
+                    color = Color.White,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                )
             }
-            Spacer(Modifier.height(6.dp))
+        }
+        Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
             Text(
                 text = item.title,
                 style = MiuixTheme.textStyles.body2,
-                color = MiuixTheme.colorScheme.onBackground,
+                color = MiuixTheme.colorScheme.onSurface,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -356,6 +388,7 @@ fun WorkCoverTile(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WorkListCard(
     item: WorkItem,
@@ -370,6 +403,7 @@ fun WorkListCard(
             .padding(horizontal = 12.dp, vertical = 5.dp),
         cornerRadius = CardDefaults.CornerRadius,
         insideMargin = PaddingValues(12.dp),
+        pressFeedbackType = PressFeedbackType.Sink,
         onClick = onClick,
     ) {
         Row(
@@ -405,8 +439,11 @@ fun WorkListCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(
+                    modifier = Modifier.padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     if (!trailingTag.isNullOrBlank()) {
                         ParkTagPill(text = trailingTag)
                     }
@@ -426,7 +463,7 @@ fun ParkConfirmationAction(
 ) {
     val url = (error as? com.hentaipark.hentai_park.miuix.model.SourceCallException)?.confirmationUrl
     if (url != null) {
-        top.yukonga.miuix.kmp.basic.TextButton(
+        TextButton(
             text = "去确认",
             onClick = { onOpenVerify(sourceKey, url) },
         )

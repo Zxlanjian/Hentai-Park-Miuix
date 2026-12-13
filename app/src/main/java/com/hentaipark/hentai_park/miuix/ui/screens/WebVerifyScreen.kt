@@ -50,6 +50,7 @@ import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.LinearProgressIndicator
@@ -109,7 +110,13 @@ fun WebVerifyScreen(
         if (!isLoginMode && !manual) return
         if (checking || completed || !browserReady) return
         val wv = webViewRef ?: return
-        if (popupWebView != null) return
+        if (popupWebView != null) {
+            if (manual) {
+                isErrorBanner = true
+                statusMsg = "请先关闭第三方授权窗口，再点击完成"
+            }
+            return
+        }
         checking = true
         val gen = navGeneration
         try {
@@ -132,19 +139,39 @@ fun WebVerifyScreen(
                 }
                 return
             }
+            if (!manual && (activeUrl.contains("accounts.", true) || activeUrl.contains("/login", true))) {
+                return
+            }
             val cookieUrl = account?.cookieUrl?.takeIf { it.isNotBlank() } ?: activeUrl
             check(allowedSourceHost(cookieUrl, sourceDomains)) { "登录 Cookie 地址不属于源站域名" }
             val cm = CookieManager.getInstance()
             cm.flush()
-            val urlsToCheck = listOf(cookieUrl, activeUrl, targetUrl)
-                .filter { allowedSourceHost(it, sourceDomains) }.distinct()
+            if (Regex("""(?i)(just a moment|attention required|checking your browser)""")
+                    .containsMatchIn(wv.title.orEmpty())) {
+                if (manual) {
+                    isErrorBanner = true
+                    statusMsg = "站点验证尚未通过，请先在页面完成验证"
+                }
+                return
+            }
+            val urlsToCheck = buildList {
+                add(activeUrl)
+                add(cookieUrl)
+                add(targetUrl)
+                declaredDomains.forEach { domain ->
+                    val clean = domain.trim().lowercase().removePrefix("*.").removePrefix(".")
+                    if (clean.isNotEmpty()) {
+                        add("https://$clean/")
+                        if (!clean.startsWith("www.")) add("https://www.$clean/")
+                    }
+                }
+            }.filter { allowedSourceHost(it, sourceDomains) }.distinct()
             val values = mutableMapOf<String, String>()
             for (u in urlsToCheck) {
                 val httpUrl = u.toHttpUrlOrNull() ?: continue
                 val imported = container.httpService.cookieJar.importBrowserCookies(sourceKey, httpUrl, cm.getCookie(u))
-                // Only the declared credential URL feeds account.login. Other domains
-                // are synchronized to their own scopes, not merged into these values.
-                if (u == cookieUrl) values.putAll(imported)
+                // Only declared source-domain URLs are queried; OAuth pages aren't in this list.
+                imported.forEach { (name, value) -> values.putIfAbsent(name, value) }
             }
 
             // Read declared localStorageKeys if any
@@ -174,7 +201,51 @@ fun WebVerifyScreen(
             if (gen != navGeneration || isLoading || popupWebView != null) return
 
             if (!isLoginMode) {
+                val conf = manifest?.confirmation
+                if (conf != null) {
+                    val stateRaw = suspendCancellableCoroutine<String> { cont ->
+                        val gate = JsonPrimitive(conf.gateSelector).toString()
+                        val readySelector = JsonPrimitive(conf.readySelector).toString()
+                        wv.evaluateJavascript(
+                            """
+                            (function() {
+                                var visible = function(el) { return !!el && el.getClientRects().length > 0 &&
+                                    getComputedStyle(el).display !== 'none' && getComputedStyle(el).visibility !== 'hidden'; };
+                                var gates = $gate ? Array.prototype.slice.call(document.querySelectorAll($gate)).filter(visible) : [];
+                                var ready = $readySelector ? !!document.querySelector($readySelector) : (document.body && document.body.innerText.length > 40);
+                                return JSON.stringify({gate: gates.length > 0, ready: !!ready});
+                            })();
+                            """.trimIndent(),
+                        ) { raw -> if (cont.isActive) cont.resume(raw ?: "null") }
+                    }
+                    val state = runCatching {
+                        val unquoted = Json.decodeFromString(String.serializer(), stateRaw)
+                        Json.parseToJsonElement(unquoted) as? JsonObject
+                    }.getOrNull()
+                    if (state?.get("gate")?.jsonPrimitive?.content == "true") {
+                        isErrorBanner = true
+                        statusMsg = "请先在页面完成年龄确认，再点击完成"
+                        return
+                    }
+                    if (conf.readySelector.isNotBlank() && state?.get("ready")?.jsonPrimitive?.content != "true") {
+                        isErrorBanner = true
+                        statusMsg = "页面尚未显示确认后的内容，请完成确认并等待页面加载"
+                        return
+                    }
+                    val missing = conf.requiredCookies.filter { values[it].isNullOrBlank() }
+                    if (missing.isNotEmpty()) {
+                        isErrorBanner = true
+                        statusMsg = "尚未获取到确认 Cookie (${missing.joinToString()})，请完成站点确认后重试"
+                        return
+                    }
+                }
                 wv.settings.userAgentString?.takeIf { it.isNotBlank() }?.let { container.httpService.userAgent = it }
+                for (u in listOf(activeUrl, cookieUrl).distinct()) {
+                    val httpUrl = u.toHttpUrlOrNull() ?: continue
+                    if (allowedSourceHost(u, sourceDomains)) {
+                        container.httpService.cookieJar.importBrowserCookies(sourceKey, httpUrl, cm.getCookie(u))
+                    }
+                }
                 container.jsEngine.invalidateRuntime(sourceKey)
                 completed = true
                 onDone(true)
@@ -205,7 +276,6 @@ fun WebVerifyScreen(
                     isErrorBanner = false
                     statusMsg = "正在校验账号登录状态…"
                 }
-                container.jsEngine.invalidateRuntime(entry.key)
                 container.jsEngine.accountLogin(entry.key, entry.file.ifBlank { "${entry.key}.js" }, values)
                 val st = container.jsEngine.accountStatus(entry.key, entry.file.ifBlank { "${entry.key}.js" })
                 if (!st.loggedIn) {
@@ -217,7 +287,7 @@ fun WebVerifyScreen(
             onDone(true)
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
-            if (gen == navGeneration && !isLoading) {
+            if (manual && gen == navGeneration && !isLoading) {
                 isErrorBanner = true
                 statusMsg = "登录校验失败：${t.message ?: t.javaClass.simpleName}"
             }
@@ -308,6 +378,7 @@ fun WebVerifyScreen(
                             settings.loadWithOverviewMode = true
                             settings.setSupportMultipleWindows(true)
                             settings.javaScriptCanOpenWindowsAutomatically = true
+                            settings.userAgentString = container.httpService.userAgent
 
                             webChromeClient = object : WebChromeClient() {
                                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
@@ -382,7 +453,7 @@ fun WebVerifyScreen(
                                     }
                                     val cookies = container.httpService.cookieJar.browserCookies(sourceKey)
                                     for (cookie in cookies) {
-                                        val origin = "https://${cookie.domain}${cookie.path}"
+                                        val origin = "https://${cookie.domain.removePrefix(".")}${cookie.path}"
                                         if (!allowedSourceHost(origin, domains)) continue
                                         val accepted = suspendCancellableCoroutine<Boolean> { cont ->
                                             cm.setCookie(origin, cookie.toString()) { ok ->

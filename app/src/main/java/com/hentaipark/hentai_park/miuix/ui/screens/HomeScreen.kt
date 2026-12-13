@@ -1,13 +1,13 @@
 package com.hentaipark.hentai_park.miuix.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -20,12 +20,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -38,7 +36,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -49,7 +46,7 @@ import com.hentaipark.hentai_park.miuix.model.SourceCategory
 import com.hentaipark.hentai_park.miuix.model.WorkItem
 import com.hentaipark.hentai_park.miuix.ui.components.ParkAdaptiveTopBar
 import com.hentaipark.hentai_park.miuix.ui.components.ParkBarIconButton
-import com.hentaipark.hentai_park.miuix.ui.components.ParkCoverImage
+import com.hentaipark.hentai_park.miuix.ui.components.ParkInlineAction
 import com.hentaipark.hentai_park.miuix.ui.components.ParkTagPill
 import com.hentaipark.hentai_park.miuix.ui.components.WorkCoverTile
 import com.hentaipark.hentai_park.miuix.ui.theme.LocalGlassEnabled
@@ -66,7 +63,6 @@ import top.yukonga.miuix.kmp.basic.PullToRefresh
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.ChevronForward
@@ -84,6 +80,7 @@ private data class ShelfState(
     val error: Throwable? = null,
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
     container: AppContainer,
@@ -152,14 +149,12 @@ fun HomeScreen(
         }
     }
 
-    val displayedPlugins: List<InstalledPluginRecord> = remember(selectedDomainKey, orderedDomains) {
-        if (selectedDomainKey == null) {
-            orderedDomains.flatMap { (cat, list) ->
-                if (expandedDomains[cat.key] == true) list else list.take(1)
-            }
-        } else {
-            orderedDomains.firstOrNull { it.first.key == selectedDomainKey }?.second.orEmpty()
+    val displayedPlugins = if (selectedDomainKey == null) {
+        orderedDomains.flatMap { (cat, list) ->
+            if (expandedDomains[cat.key] == true) list else list.take(1)
         }
+    } else {
+        orderedDomains.firstOrNull { it.first.key == selectedDomainKey }?.second.orEmpty()
     }
 
     fun loadShelf(entry: InstalledPluginRecord, force: Boolean = false): Job? {
@@ -170,7 +165,13 @@ fun HomeScreen(
         shelfStates[entry.key] = ShelfState(loading = true)
         val job = scope.launch {
             runCatching {
-                container.jsEngine.loadFeed(entry.key, entry.file.ifBlank { "${entry.key}.js" }, null, 1)
+                container.jsEngine.loadFeed(
+                    entry.key,
+                    entry.file.ifBlank { "${entry.key}.js" },
+                    null,
+                    1,
+                    forceRefresh = force,
+                )
             }.onSuccess { page ->
                 shelfStates[entry.key] = ShelfState(loading = false, items = page.items.take(12))
             }.onFailure { err ->
@@ -219,11 +220,11 @@ fun HomeScreen(
             .union(WindowInsets.displayCutout)
             .only(WindowInsetsSides.Horizontal),
     ) { innerPadding ->
-    val bottomPad = shellBottomPadding.calculateBottomPadding()
-    val combinedPadding = PaddingValues(
-        top = innerPadding.calculateTopPadding() + 6.dp,
-        bottom = bottomPad + 20.dp,
-    )
+        val bottomPad = shellBottomPadding.calculateBottomPadding()
+        val combinedPadding = PaddingValues(
+            top = innerPadding.calculateTopPadding() + 6.dp,
+            bottom = bottomPad + 20.dp,
+        )
 
         Box(
             modifier = Modifier
@@ -244,6 +245,8 @@ fun HomeScreen(
                     }
                 },
                 contentPadding = combinedPadding,
+                topAppBarScrollBehavior = scrollBehavior,
+                refreshTexts = listOf("下拉刷新", "松开刷新", "正在刷新…", "刷新结束"),
             ) {
                 LazyColumn(
                     state = listState,
@@ -264,6 +267,7 @@ fun HomeScreen(
                                 .padding(horizontal = 12.dp)
                                 .padding(bottom = 10.dp),
                             insideMargin = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                            showIndication = true,
                             onClick = onOpenSearch,
                         ) {
                             Row(
@@ -277,7 +281,7 @@ fun HomeScreen(
                                     tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                 )
                                 Text(
-                                    text = "聚合搜索全部站点、标签、作者或直链 ID…",
+                                    text = "搜索全部站点、标签、作者或直链 ID",
                                     style = MiuixTheme.textStyles.body2,
                                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                     maxLines = 1,
@@ -355,10 +359,11 @@ fun HomeScreen(
                             ) {
                                 Text(
                                     text = "继续阅读",
+                                    modifier = Modifier.weight(1f),
                                     style = MiuixTheme.textStyles.subtitle,
                                     color = MiuixTheme.colorScheme.onBackground,
                                 )
-                                TextButton(
+                                ParkInlineAction(
                                     text = "全部 (${historyDoc.records.size})",
                                     onClick = onOpenHistory,
                                 )
@@ -371,28 +376,18 @@ fun HomeScreen(
                                 modifier = Modifier.padding(bottom = 12.dp),
                             ) {
                                 items(historyDoc.records.take(10), key = { it.compositeId }) { rec ->
-                                    Column(
-                                        modifier = Modifier
-                                            .width(96.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .clickable { onOpenDetail(rec.sourceKey, rec.id) },
-                                    ) {
-                                        ParkCoverImage(
-                                            url = rec.cover,
-                                            blurred = settings.blurCovers,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(128.dp)
-                                                .clip(RoundedCornerShape(10.dp)),
-                                        )
-                                        Spacer(Modifier.height(4.dp))
-                                        Text(
-                                            text = rec.title,
-                                            style = MiuixTheme.textStyles.footnote1,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
+                                    WorkCoverTile(
+                                        item = WorkItem(
+                                            sourceKey = rec.sourceKey,
+                                            id = rec.id,
+                                            title = rec.title,
+                                            cover = rec.cover,
+                                            coverAspect = rec.coverAspect,
+                                        ),
+                                        blurred = settings.blurCovers,
+                                        width = 96.dp,
+                                        onClick = { onOpenDetail(rec.sourceKey, rec.id) },
+                                    )
                                 }
                             }
                         }
@@ -408,6 +403,7 @@ fun HomeScreen(
                                     .padding(horizontal = 12.dp)
                                     .padding(bottom = 12.dp),
                                 insideMargin = PaddingValues(14.dp),
+                                showIndication = true,
                                 onClick = onOpenSites,
                             ) {
                                 Row(
@@ -447,40 +443,32 @@ fun HomeScreen(
 
                     domainsToShow.forEach { (cat, list) ->
                         item(key = "dom_hdr_${cat.key}") {
-                            Row(
+                            FlowRow(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 16.dp, vertical = 4.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Text(
                                     text = cat.label,
+                                    modifier = Modifier.align(Alignment.CenterVertically),
                                     style = MiuixTheme.textStyles.title4,
                                     color = MiuixTheme.colorScheme.onBackground,
                                 )
-                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    if (selectedDomainKey == null && list.size > 1) {
-                                        val isExp = expandedDomains[cat.key] == true
-                                        Text(
-                                            text = if (isExp) "收起" else "展开 (${list.size})",
-                                            style = MiuixTheme.textStyles.footnote1,
-                                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(50))
-                                                .clickable { expandedDomains[cat.key] = !isExp }
-                                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                                        )
-                                    }
-                                    if (selectedDomainKey == null) {
-                                        Text(
-                                            text = "进入域 ›",
-                                            style = MiuixTheme.textStyles.footnote1,
-                                            color = MiuixTheme.colorScheme.primary,
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(50))
-                                                .clickable { selectedDomainKey = cat.key }
-                                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                                if (selectedDomainKey == null) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        if (list.size > 1) {
+                                            val isExp = expandedDomains[cat.key] == true
+                                            ParkInlineAction(
+                                                text = if (isExp) "收起" else "展开 (${list.size})",
+                                                onClick = { expandedDomains[cat.key] = !isExp },
+                                                primary = false,
+                                            )
+                                        }
+                                        ParkInlineAction(
+                                            text = "进入分类",
+                                            onClick = { selectedDomainKey = cat.key },
                                         )
                                     }
                                 }
@@ -500,6 +488,7 @@ fun HomeScreen(
                                         .fillMaxWidth()
                                         .padding(horizontal = 12.dp, vertical = 4.dp),
                                     insideMargin = PaddingValues(14.dp),
+                                    showIndication = true,
                                     onClick = { onOpenSource(src.key) },
                                 ) {
                                     Row(
@@ -507,8 +496,17 @@ fun HomeScreen(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Text(src.name, style = MiuixTheme.textStyles.headline2)
-                                        Text("进入站点 →", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.primary)
+                                        Text(
+                                            text = src.name,
+                                            modifier = Modifier.weight(1f),
+                                            style = MiuixTheme.textStyles.headline2,
+                                        )
+                                        Icon(
+                                            painter = rememberSymbolPainter(MiuixIcons.Symbol.ChevronForward),
+                                            contentDescription = "进入站点",
+                                            modifier = Modifier.size(20.dp),
+                                            tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                                        )
                                     }
                                 }
                             } else {
@@ -521,29 +519,26 @@ fun HomeScreen(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
+                                        FlowRow(
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
                                             modifier = Modifier.weight(1f),
                                         ) {
                                             Text(
                                                 text = src.name,
+                                                modifier = Modifier.align(Alignment.CenterVertically),
                                                 style = MiuixTheme.textStyles.headline2,
                                                 fontWeight = FontWeight.SemiBold,
                                                 color = MiuixTheme.colorScheme.onBackground,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
                                             )
-                                            ParkTagPill(text = "v${src.version}")
+                                            ParkTagPill(
+                                                text = "v${src.version}",
+                                                modifier = Modifier.align(Alignment.CenterVertically),
+                                            )
                                         }
-                                        Text(
-                                            text = "进入 ›",
-                                            style = MiuixTheme.textStyles.footnote1,
-                                            color = MiuixTheme.colorScheme.primary,
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(50))
-                                                .clickable { onOpenSource(src.key) }
-                                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                                        ParkInlineAction(
+                                            text = "进入站点",
+                                            onClick = { onOpenSource(src.key) },
                                         )
                                     }
 
@@ -559,13 +554,14 @@ fun HomeScreen(
                                             }
                                         }
                                         st.error != null && st.items.isEmpty() -> {
+                                            val url = (st.error as? com.hentaipark.hentai_park.miuix.model.SourceCallException)?.confirmationUrl
                                             Card(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .padding(horizontal = 12.dp),
                                                 insideMargin = PaddingValues(14.dp),
+                                                showIndication = true,
                                                 onClick = {
-                                                    val url = (st.error as? com.hentaipark.hentai_park.miuix.model.SourceCallException)?.confirmationUrl
                                                     if (url != null) onOpenVerify(src.key, url)
                                                     else loadShelf(src, force = true)
                                                 },
@@ -580,12 +576,17 @@ fun HomeScreen(
                                                         modifier = Modifier.size(18.dp),
                                                     )
                                                     Text(
-                                                        text = "加载失败（${st.error?.message}）· " +
-                                                            if ((st.error as? com.hentaipark.hentai_park.miuix.model.SourceCallException)?.confirmationUrl != null) "去确认" else "点击重试",
+                                                        text = "加载失败（${st.error.message}）",
+                                                        modifier = Modifier.weight(1f),
                                                         style = MiuixTheme.textStyles.footnote1,
                                                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                                         maxLines = 2,
                                                         overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                    Text(
+                                                        text = if (url != null) "去确认" else "点击重试",
+                                                        style = MiuixTheme.textStyles.footnote1,
+                                                        color = MiuixTheme.colorScheme.primary,
                                                     )
                                                 }
                                             }

@@ -20,8 +20,10 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.input.rememberTextFieldState
@@ -31,9 +33,11 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,6 +55,9 @@ import com.hentaipark.hentai_park.miuix.ui.components.WorkCoverTile
 import com.hentaipark.hentai_park.miuix.ui.components.WorkListCard
 import com.hentaipark.hentai_park.miuix.ui.theme.LocalGlassEnabled
 import com.hentaipark.hentai_park.miuix.ui.theme.rememberParkBackdrop
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -59,16 +66,20 @@ import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
+import top.yukonga.miuix.kmp.basic.PullToRefresh
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.SmallTitle
+import top.yukonga.miuix.kmp.basic.TabRow
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Add
+import top.yukonga.miuix.kmp.icon.symbol.Refresh
 import top.yukonga.miuix.kmp.icon.symbol.Search
 import top.yukonga.miuix.kmp.icon.symbol.Settings
+import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
@@ -92,8 +103,16 @@ fun SearchScreen(
 
     var activeSourceKey by remember { mutableStateOf(initialSourceKey ?: settings.enabledSources.firstOrNull() ?: "nhentai") }
     var loading by remember { mutableStateOf(false) }
-    var results by remember { mutableStateOf<List<WorkItem>>(emptyList()) }
+    val results = remember { mutableStateListOf<WorkItem>() }
+    val resultKeys = remember { PageAccumulator<WorkItem, String> { it.compositeId } }
     var error by remember { mutableStateOf<Throwable?>(null) }
+    var page by remember { mutableIntStateOf(1) }
+    var searchRequestVersion by remember { mutableIntStateOf(0) }
+    var submittedKeyword by remember { mutableStateOf(initialKeyword.trim()) }
+    var hasNext by remember { mutableStateOf(false) }
+    var nextCursor by remember { mutableStateOf<String?>(null) }
+    var loadingMore by remember { mutableStateOf(false) }
+    var loadMoreError by remember { mutableStateOf<Throwable?>(null) }
 
     val scrollBehavior = MiuixScrollBehavior()
     val listState = rememberLazyListState()
@@ -111,8 +130,15 @@ fun SearchScreen(
 
     fun executeSearch(keyword: String) {
         val entry = container.findSource(activeSourceKey) ?: return
+        val requestVersion = ++searchRequestVersion
+        submittedKeyword = keyword
         loading = true
         error = null
+        loadingMore = false
+        loadMoreError = null
+        hasNext = false
+        nextCursor = null
+        page = 1
         scope.launch {
             runCatching {
                 container.jsEngine.search(
@@ -122,12 +148,55 @@ fun SearchScreen(
                     page = 1,
                     filters = parsedFilters,
                 )
-            }.onSuccess { page ->
-                results = page.items
+            }.onSuccess { pageResult ->
+                if (requestVersion != searchRequestVersion) return@onSuccess
+                results.clear()
+                resultKeys.clear()
+                results.addAll(resultKeys.append(pageResult.items))
+                page = pageResult.page
+                nextCursor = pageResult.cursor
+                hasNext = pageResult.hasNext
                 loading = false
             }.onFailure { err ->
+                if (requestVersion != searchRequestVersion) return@onFailure
                 error = err
                 loading = false
+            }
+        }
+    }
+
+    fun loadMore() {
+        val entry = container.findSource(activeSourceKey) ?: return
+        if (loading || loadingMore || !hasNext) return
+        val cursor = nextCursor
+        val nextPage = page + 1
+        val requestVersion = searchRequestVersion
+        val keyword = submittedKeyword
+        loadingMore = true
+        loadMoreError = null
+        scope.launch {
+            runCatching {
+                container.jsEngine.search(
+                    key = entry.key,
+                    scriptPath = entry.file,
+                    keyword = keyword,
+                    page = nextPage,
+                    cursor = cursor,
+                    filters = parsedFilters,
+                )
+            }.onSuccess { result ->
+                if (requestVersion != searchRequestVersion) return@onSuccess
+                val added = resultKeys.append(result.items)
+                val appended = added.isNotEmpty()
+                results.addAll(added)
+                page = result.page
+                nextCursor = result.cursor
+                hasNext = result.hasNext && appended
+                loadingMore = false
+            }.onFailure { err ->
+                if (requestVersion != searchRequestVersion) return@onFailure
+                loadMoreError = err
+                loadingMore = false
             }
         }
     }
@@ -136,6 +205,22 @@ fun SearchScreen(
         if (initialKeyword.isNotBlank() || parsedFilters != null || accountRevision > 0) {
             executeSearch(queryState.text.toString().trim())
         }
+    }
+
+    LaunchedEffect(listState, results.size, hasNext, loading, loadingMore, loadMoreError) {
+        snapshotFlow {
+            val layout = listState.layoutInfo
+            (layout.visibleItemsInfo.lastOrNull()?.index ?: 0) to layout.totalItemsCount
+        }.distinctUntilChanged().collect { (lastVisibleIndex, totalItemsCount) ->
+            if (hasNext && !loading && !loadingMore && loadMoreError == null &&
+                results.isNotEmpty() && lastVisibleIndex >= totalItemsCount - 3) {
+                loadMore()
+            }
+        }
+    }
+
+    val selectableSources = remember(allSources) {
+        allSources.asSequence().filter { !it.metadataOnly }.take(20).toList()
     }
 
     Scaffold(
@@ -198,12 +283,11 @@ fun SearchScreen(
                 }
 
                 item(key = "source_selector") {
-                    val selectable = allSources.filter { !it.metadataOnly }.take(20)
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        items(selectable, key = { it.key }) { src ->
+                        items(selectableSources, key = { it.key }) { src ->
                             ParkTagPill(
                                 text = src.name,
                                 selected = activeSourceKey == src.key,
@@ -212,6 +296,17 @@ fun SearchScreen(
                                     val q = queryState.text.toString().trim()
                                     if (q.isNotBlank() || parsedFilters != null) {
                                         executeSearch(q)
+                                    } else {
+                                        searchRequestVersion++
+                                        loading = false
+                                        loadingMore = false
+                                        loadMoreError = null
+                                        results.clear()
+                                        resultKeys.clear()
+                                        error = null
+                                        hasNext = false
+                                        nextCursor = null
+                                        page = 1
                                     }
                                 },
                             )
@@ -232,7 +327,7 @@ fun SearchScreen(
                             }
                         }
                     }
-                    error != null -> {
+                    error != null && results.isEmpty() -> {
                         item(key = "err") {
                             ParkConfirmationAction(error, activeSourceKey, onOpenVerify)
                             Text(
@@ -268,6 +363,35 @@ fun SearchScreen(
                                 onClick = { onOpenDetail(item.sourceKey, item.id) },
                             )
                         }
+                        if (loadingMore) {
+                            item(key = "more_loading") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 12.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    InfiniteProgressIndicator()
+                                }
+                            }
+                        }
+                        if (loadMoreError != null) {
+                            item(key = "more_error") {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        text = "加载更多失败：${loadMoreError?.message}",
+                                        style = MiuixTheme.textStyles.footnote1,
+                                        color = MiuixTheme.colorScheme.error,
+                                    )
+                                    TextButton(text = "重试", onClick = { loadMore() })
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -291,48 +415,104 @@ fun SourceBrowseScreen(
     val scope = rememberCoroutineScope()
 
     var manifest by remember { mutableStateOf<SourceManifest?>(null) }
-    var accountStatus by remember { mutableStateOf<com.hentaipark.hentai_park.miuix.model.AccountStatus?>(null) }
     var selectedFeedKey by remember { mutableStateOf<String?>(null) }
-    var items by remember { mutableStateOf<List<WorkItem>>(emptyList()) }
+    val items = remember { mutableStateListOf<WorkItem>() }
+    val itemKeys = remember { PageAccumulator<WorkItem, String> { it.compositeId } }
     var page by remember { mutableIntStateOf(1) }
-    var loading by remember { mutableStateOf(true) }
+    var failedPage by remember { mutableIntStateOf(1) }
+    var requestVersion by remember { mutableIntStateOf(0) }
+    var hasNext by remember { mutableStateOf(false) }
+    var nextCursor by remember { mutableStateOf<String?>(null) }
+    var loadingPage by remember { mutableIntStateOf(1) }
+    var savingGenre by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<Throwable?>(null) }
 
     val scrollBehavior = MiuixScrollBehavior()
     val backdrop = rememberParkBackdrop()
-    val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    val gridState = rememberLazyGridState()
     val isScrolled by remember {
         derivedStateOf { gridState.canScrollBackward || scrollBehavior.state.overscrollOffset < -1f }
     }
     val glassActive = LocalGlassEnabled.current && backdrop != null
 
-    fun load(feedKey: String?, targetPage: Int) {
-        val src = entry ?: return
-        loading = true
+    fun load(feedKey: String?, targetPage: Int, forceRefresh: Boolean = false, newGenre: String? = null) {
+        val firstPage = targetPage == 1
+        if (savingGenre || (!firstPage && loadingPage != 0)) return
+        val version = ++requestVersion
+        val cursor = if (firstPage) null else nextCursor
+        if (firstPage) {
+            gridState.requestScrollToItem(0)
+            nextCursor = null
+            hasNext = false
+            page = 1
+            if (feedKey != selectedFeedKey || newGenre != null) {
+                items.clear()
+                itemKeys.clear()
+            }
+            selectedFeedKey = feedKey
+        }
+        loadingPage = targetPage
+        savingGenre = newGenre != null
         error = null
         scope.launch {
-            runCatching {
-                val m = container.jsEngine.ensureLoaded(src.key, src.file)
+            try {
+                val src = entry ?: error("未找到站点：$sourceKey")
+                val script = src.file.ifBlank { "${src.key}.js" }
+                val m = container.jsEngine.ensureLoaded(src.key, script)
+                if (version != requestVersion) return@launch
                 manifest = m
-                if (m.account != null) {
-                    accountStatus = container.jsEngine.accountStatus(src.key, src.file)
-                }
                 val fk = feedKey ?: m.defaultFeed ?: m.feeds.firstOrNull()?.key
                 selectedFeedKey = fk
-                container.jsEngine.loadFeed(src.key, src.file, fk, targetPage)
-            }.onSuccess { wp ->
-                items = if (targetPage == 1) wp.items else items + wp.items
+                if (newGenre != null) {
+                    container.updateSettings { current ->
+                        val values = current.sourceSettings[sourceKey].orEmpty() + ("genre" to newGenre)
+                        current.copy(sourceSettings = current.sourceSettings + (sourceKey to values))
+                    }
+                    savingGenre = false
+                }
+                val wp = container.jsEngine.loadFeed(src.key, script, fk, targetPage, cursor, forceRefresh)
+                if (version != requestVersion) return@launch
+                if (firstPage) {
+                    gridState.requestScrollToItem(0)
+                    itemKeys.clear()
+                    items.clear()
+                }
+                val added = itemKeys.append(wp.items)
+                items.addAll(added)
                 page = targetPage
-                loading = false
-            }.onFailure { err ->
+                nextCursor = wp.cursor
+                hasNext = wp.hasNext && added.isNotEmpty()
+            } catch (err: Exception) {
+                ensureActive()
+                if (version != requestVersion) return@launch
+                failedPage = targetPage
                 error = err
-                loading = false
+                if (firstPage) gridState.requestScrollToItem(0)
+            } finally {
+                if (version == requestVersion) {
+                    savingGenre = false
+                    loadingPage = 0
+                }
             }
         }
     }
 
+    fun refresh() {
+        if (loadingPage != 1) load(selectedFeedKey, 1, forceRefresh = true)
+    }
+
     LaunchedEffect(sourceKey, accountRevision) {
         load(selectedFeedKey, 1)
+    }
+
+    LaunchedEffect(gridState) {
+        snapshotFlow {
+            val layout = gridState.layoutInfo
+            val last = layout.visibleItemsInfo.lastOrNull()?.index ?: -1
+            if (loadingPage == 0 && hasNext && error == null && last >= 0 &&
+                layout.totalItemsCount == items.size && last >= items.size - 5
+            ) page + 1 else null
+        }.collect { next -> if (next != null) load(selectedFeedKey, next) }
     }
 
     Scaffold(
@@ -346,17 +526,56 @@ fun SourceBrowseScreen(
                 onBack = onBack,
                 actions = {
                     ParkBarIconButton(
+                        symbol = MiuixIcons.Symbol.Refresh,
+                        contentDescription = "刷新",
+                        onClick = ::refresh,
+                        glassContext = glassActive,
+                    )
+                    ParkBarIconButton(
                         symbol = MiuixIcons.Symbol.Search,
                         contentDescription = "站点内搜索",
                         onClick = { onOpenSearch(sourceKey) },
                         glassContext = glassActive,
                     )
                     ParkBarIconButton(
-                        symbol = top.yukonga.miuix.kmp.icon.MiuixIcons.Symbol.Settings,
+                        symbol = MiuixIcons.Symbol.Settings,
                         contentDescription = "站点设置与账号",
                         onClick = { onOpenSourceSettings(sourceKey) },
                         glassContext = glassActive,
                     )
+                },
+                bottomContent = {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        val m = manifest
+                        val genre = m?.browseGenre
+                        if (m != null && genre != null) {
+                            val current = m.selectedGenre(settings.sourceSettings[sourceKey]?.get(genre.key))
+                            OverlayDropdownPreference(
+                                title = "默认类型",
+                                items = genre.options.map { it.label.ifBlank { it.value } },
+                                selectedIndex = genre.options.indexOfFirst { it == current }.coerceAtLeast(0),
+                                onSelectedIndexChange = { index ->
+                                    val value = genre.options[index].value
+                                    if (value != current?.value) {
+                                        load(selectedFeedKey, 1, forceRefresh = true, newGenre = value)
+                                    }
+                                },
+                            )
+                        }
+                        val feeds = m?.feeds.orEmpty()
+                        if (feeds.size > 1) {
+                            TabRow(
+                                tabs = feeds.map { it.name.ifBlank { it.key } },
+                                selectedTabIndex = feeds.indexOfFirst { it.key == selectedFeedKey }.coerceAtLeast(0),
+                                onTabSelected = { index ->
+                                    val key = feeds[index].key
+                                    if (key != selectedFeedKey) load(key, 1)
+                                },
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                itemSpacing = 6.dp,
+                            )
+                        }
+                    }
                 },
             )
         },
@@ -364,125 +583,89 @@ fun SourceBrowseScreen(
             .union(WindowInsets.displayCutout)
             .only(WindowInsetsSides.Horizontal),
     ) { innerPadding ->
-        // Note: feeds pill renders its actual label (热门 / 最新 / 分类) with readable padding
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .then(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier)
                 .background(MiuixTheme.colorScheme.surface)
-                .padding(top = innerPadding.calculateTopPadding() + 4.dp),
         ) {
-            val accDef = manifest?.account
-            if (accDef != null && accountStatus?.loggedIn != true) {
-                val st = accountStatus
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
-                    insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    onClick = {
-                        if (st?.loggedIn == true) {
-                            onOpenSourceSettings(sourceKey)
-                        } else if (!accDef.loginUrl.isNullOrBlank()) {
-                            onOpenWebLogin(sourceKey, accDef.loginUrl, true)
-                        } else {
-                            onOpenSourceSettings(sourceKey)
+            val padding = PaddingValues(
+                start = 12.dp,
+                end = 12.dp,
+                top = innerPadding.calculateTopPadding() + 6.dp,
+                bottom = innerPadding.calculateBottomPadding() + 24.dp,
+            )
+            val failure = error
+            val errorPanel: @Composable () -> Unit = {
+                Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(14.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val reason = when {
+                            failedPage > 1 -> "加载更多失败"
+                            items.isNotEmpty() -> "刷新失败，已保留原列表"
+                            else -> "加载失败"
                         }
-                    },
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
                         Text(
-                            text = if (st?.loggedIn == true) {
-                                "已登录：${st.name.ifBlank { "账号正常" }}"
-                            } else {
-                                accDef.hint ?: "点击登录 ${manifest?.name ?: sourceKey} 账号"
-                            },
-                            style = MiuixTheme.textStyles.footnote1,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
+                            text = "$reason：${failure?.message.orEmpty()}",
+                            style = MiuixTheme.textStyles.body2,
+                            color = MiuixTheme.colorScheme.error,
                         )
-                        Text(
-                            text = if (st?.loggedIn == true) "账号管理" else "去登录",
-                            style = MiuixTheme.textStyles.footnote1,
-                            color = MiuixTheme.colorScheme.primary,
-                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ParkConfirmationAction(failure, sourceKey) { key, url -> onOpenWebLogin(key, url, false) }
+                            TextButton(text = "重试", onClick = {
+                                load(selectedFeedKey, failedPage, forceRefresh = failedPage == 1)
+                            })
+                        }
                     }
                 }
             }
-            val feeds = manifest?.feeds.orEmpty()
-            if (feeds.isNotEmpty()) {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+            PullToRefresh(
+                isRefreshing = loadingPage == 1 && items.isNotEmpty(),
+                onRefresh = ::refresh,
+                contentPadding = padding,
+                topAppBarScrollBehavior = scrollBehavior,
+                refreshTexts = listOf("下拉刷新", "松开刷新", "正在刷新…", if (failure == null) "刷新完成" else "刷新失败"),
+            ) {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(112.dp),
+                    state = gridState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .scrollEndHaptic()
+                        .overScrollVertical(onOffsetChanged = { scrollBehavior.state.overscrollOffset = it })
+                        .nestedScroll(scrollBehavior.nestedScrollConnection),
+                    contentPadding = padding,
+                    overscrollEffect = null,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    items(feeds, key = { it.key }) { f ->
-                        ParkTagPill(
-                            text = f.name.ifBlank { f.key },
-                            selected = selectedFeedKey == f.key,
-                            onClick = { load(f.key, 1) },
+                    if (failure != null && failedPage == 1) {
+                        item(span = { GridItemSpan(maxLineSpan) }, key = "first_page_error") { errorPanel() }
+                    }
+                    items(items, key = { it.compositeId }) { item ->
+                        WorkCoverTile(
+                            item = item,
+                            blurred = settings.blurCovers,
+                            onClick = { onOpenDetail(item.sourceKey, item.id) },
                         )
                     }
-                }
-            }
-
-            if (error != null && items.isNotEmpty()) {
-                Text(error?.message.orEmpty(), color = MiuixTheme.colorScheme.error)
-                ParkConfirmationAction(error, sourceKey) { key, url -> onOpenWebLogin(key, url, false) }
-            }
-            when {
-                loading && items.isEmpty() -> {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        InfiniteProgressIndicator()
+                    if (failure != null && failedPage > 1) {
+                        item(span = { GridItemSpan(maxLineSpan) }, key = "more_error") { errorPanel() }
                     }
-                }
-                error != null && items.isEmpty() -> {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Text("加载失败：${error?.message}", color = MiuixTheme.colorScheme.error)
-                            ParkConfirmationAction(error, sourceKey) { key, url -> onOpenWebLogin(key, url, false) }
-                            Button(
-                                onClick = { load(selectedFeedKey, 1) },
-                                colors = ButtonDefaults.buttonColorsPrimary(),
-                            ) {
-                                Text("重试", color = MiuixTheme.colorScheme.onPrimary)
+                    if (loadingPage > 1) {
+                        item(span = { GridItemSpan(maxLineSpan) }, key = "loading_more") {
+                            Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
+                                InfiniteProgressIndicator()
                             }
                         }
                     }
                 }
-                else -> {
-                    LazyVerticalGrid(
-                        columns = GridCells.Adaptive(112.dp),
-                        state = gridState,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .scrollEndHaptic()
-                            .overScrollVertical(onOffsetChanged = { scrollBehavior.state.overscrollOffset = it })
-                            .nestedScroll(scrollBehavior.nestedScrollConnection),
-                        contentPadding = PaddingValues(
-                            start = 12.dp,
-                            end = 12.dp,
-                            top = 8.dp,
-                            bottom = innerPadding.calculateBottomPadding() + 24.dp,
-                        ),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        items(items, key = { it.compositeId }) { item ->
-                            WorkCoverTile(
-                                item = item,
-                                blurred = settings.blurCovers,
-                                onClick = { onOpenDetail(item.sourceKey, item.id) },
-                            )
-                        }
+            }
+            if (items.isEmpty() && failure == null) {
+                Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+                    if (loadingPage != 0) {
+                        InfiniteProgressIndicator()
+                    } else {
+                        Text("暂无内容", color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                     }
                 }
             }

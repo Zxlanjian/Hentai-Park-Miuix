@@ -8,12 +8,14 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Cookie
 import okhttp3.CookieJar
+import okhttp3.Dns
 import okhttp3.Headers.Companion.toHeaders
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -24,7 +26,9 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 import java.io.IOException
 import java.net.InetSocketAddress
+import java.net.InetAddress
 import java.net.Proxy
+import java.nio.charset.Charset
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.UUID
@@ -211,22 +215,21 @@ class PartitionCookieJar : CookieJar {
     }
 }
 
+class TransportException(
+    val code: String,
+    override val message: String,
+    val url: String?,
+    val diagnostics: JsonObject = buildJsonObject {},
+) : Exception(message)
+
 class HttpService {
     @Volatile
-    var userAgent: String = "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+    var userAgent: String = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36"
 
     @Volatile
     private var proxyAddress: String = ""
 
     val cookieJar = PartitionCookieJar()
-
-    private val baseClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
-        .writeTimeout(25, TimeUnit.SECONDS)
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .build()
 
     @Volatile
     var mediaClient: OkHttpClient = OkHttpClient.Builder()
@@ -234,8 +237,19 @@ class HttpService {
         .readTimeout(25, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
+        .addInterceptor { chain ->
+            chain.proceed(chain.request().newBuilder().header("User-Agent", userAgent).build())
+        }
         .build()
         private set
+
+    private val sourceClientBase: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
 
     fun updateProxy(rawProxy: String) {
         val cleaned = rawProxy.trim()
@@ -247,6 +261,9 @@ class HttpService {
             .readTimeout(25, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
+            .addInterceptor { chain ->
+                chain.proceed(chain.request().newBuilder().header("User-Agent", userAgent).build())
+            }
             .apply { if (proxy != null) proxy(proxy) }
             .build()
     }
@@ -260,22 +277,25 @@ class HttpService {
         return Proxy(Proxy.Type.HTTP, InetSocketAddress(host, port))
     }
 
-    private fun clientForCall(): OkHttpClient {
-        val proxy = parseProxy(proxyAddress) ?: return baseClient
-        return baseClient.newBuilder().proxy(proxy).build()
-    }
-
     suspend fun sourceRequest(
         sourceKey: String,
         payload: JsonObject,
     ): JsonObject = withContext(Dispatchers.IO) {
         val urlStr = payload["url"]?.jsonPrimitive?.content ?: throw IOException("Missing url")
         val method = (payload["method"]?.jsonPrimitive?.content ?: "GET").uppercase()
-        val responseType = payload["responseType"]?.jsonPrimitive?.content ?: "text"
-        val followRedirects = payload["followRedirects"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() ?: true
+        val responseType = (payload["responseType"]?.jsonPrimitive?.content ?: "text").lowercase()
+        val followRedirects = payload["followRedirects"]?.jsonPrimitive?.booleanOrNull ?: true
+        val timeoutMs = (payload["timeout"]?.jsonPrimitive?.content?.toLongOrNull() ?: 60_000L)
+            .coerceIn(1_000L, 120_000L)
+        val connectAddress = payload["connectAddress"]?.jsonPrimitive?.content?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        if (connectAddress != null && !connectAddress.matches(Regex("^[0-9a-fA-F:.]+$"))) {
+            throw IOException("Invalid connect address")
+        }
         val reqHeadersObj = payload["headers"] as? JsonObject
         val bodyStr = payload["body"]?.let { if (it is JsonPrimitive) it.content else it.toString() }
         val bodyBase64 = payload["bodyBase64"]?.jsonPrimitive?.content
+        if (bodyBase64 != null && bodyStr != null) throw IOException("Binary request parameters are invalid")
 
         var currentUrl = urlStr.toHttpUrlOrNull() ?: throw IOException("Invalid URL: $urlStr")
         var currentMethod = method
@@ -287,14 +307,34 @@ class HttpService {
 
         val headerMap = mutableMapOf<String, String>()
         reqHeadersObj?.forEach { (k, v) ->
-            if (v is JsonPrimitive) headerMap[k] = v.content
+            if (v is JsonPrimitive && v.content.isNotEmpty()) headerMap[k] = v.content
         }
+        headerMap.keys.filter { it.equals("accept-encoding", ignoreCase = true) }.forEach { headerMap.remove(it) }
         if (headerMap.keys.none { it.equals("user-agent", ignoreCase = true) }) {
             headerMap["User-Agent"] = userAgent
         }
 
-        val client = clientForCall()
+        val clientBuilder = sourceClientBase.newBuilder()
+            .connectTimeout(minOf(15_000L, timeoutMs), TimeUnit.MILLISECONDS)
+            .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .writeTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+        parseProxy(proxyAddress)?.let { clientBuilder.proxy(it) }
+        if (connectAddress != null) {
+            val address = InetAddress.getByName(connectAddress)
+            val originalHost = currentUrl.host
+            clientBuilder.dns(object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> =
+                    if (hostname.equals(originalHost, ignoreCase = true)) listOf(address)
+                    else Dns.SYSTEM.lookup(hostname)
+            })
+        }
+        val client = clientBuilder.build()
+
         var hops = 0
+        var retries = 0
         var finalResult: JsonObject? = null
         while (finalResult == null) {
             val builder = Request.Builder().url(currentUrl)
@@ -317,49 +357,83 @@ class HttpService {
             }
 
             var redirectTo: HttpUrl? = null
-            client.newCall(builder.build()).execute().use { resp ->
-                val setCookies = Cookie.parseAll(currentUrl, resp.headers)
-                if (setCookies.isNotEmpty()) {
-                    cookieJar.saveCookies(sourceKey, currentUrl, setCookies)
-                }
-
-                val code = resp.code
-                val location = resp.header("Location")
-                if (followRedirects && code in listOf(301, 302, 303, 307, 308) && !location.isNullOrBlank() && hops < 8) {
-                    val nextUrl = currentUrl.resolve(location)
-                    if (nextUrl != null) {
-                        if (currentUrl.scheme == "https" && nextUrl.scheme == "http") {
-                            throw IOException("Blocked HTTPS->HTTP downgrade")
-                        }
-                        if (code == 303 || ((code == 301 || code == 302) && currentMethod == "POST")) {
-                            currentMethod = "GET"
-                            currentBodyBytes = null
-                        }
-                        redirectTo = nextUrl
-                    }
-                }
-
-                if (redirectTo == null) {
-                    val respBytes = resp.body?.bytes() ?: ByteArray(0)
-                    val bodyOut = if (responseType == "base64") {
-                        Base64.encodeToString(respBytes, Base64.NO_WRAP)
-                    } else {
-                        respBytes.toString(Charsets.UTF_8)
+            try {
+                client.newCall(builder.build()).execute().use { resp ->
+                    val setCookies = Cookie.parseAll(currentUrl, resp.headers)
+                    if (setCookies.isNotEmpty()) {
+                        cookieJar.saveCookies(sourceKey, currentUrl, setCookies)
                     }
 
-                    val headersOut = buildJsonObject {
-                        for (name in resp.headers.names()) {
-                            put(name.lowercase(), JsonPrimitive(resp.headers.values(name).joinToString(", ")))
+                    val code = resp.code
+                    val location = resp.header("Location")
+                    if (followRedirects && code in listOf(301, 302, 303, 307, 308) &&
+                        !location.isNullOrBlank() && hops < 8
+                    ) {
+                        val nextUrl = currentUrl.resolve(location)
+                        if (nextUrl != null) {
+                            if (currentUrl.scheme == "https" && nextUrl.scheme == "http") {
+                                throw IOException("Blocked HTTPS->HTTP downgrade")
+                            }
+                            if (nextUrl.host != currentUrl.host) {
+                                listOf("cookie", "authorization", "proxy-authorization", "host")
+                                    .forEach { name -> headerMap.keys.removeAll { it.equals(name, true) } }
+                            }
+                            if (code == 303 || ((code == 301 || code == 302) && currentMethod == "POST")) {
+                                currentMethod = "GET"
+                                currentBodyBytes = null
+                            }
+                            redirectTo = nextUrl
                         }
                     }
 
-                    finalResult = buildJsonObject {
-                        put("status", JsonPrimitive(code))
-                        put("url", JsonPrimitive(currentUrl.toString()))
-                        put("headers", headersOut)
-                        put("body", JsonPrimitive(bodyOut))
+                    if (redirectTo == null) {
+                        if (retries < 2 && currentMethod in listOf("GET", "HEAD") &&
+                            code in listOf(408, 500, 502, 503, 504)) {
+                            retries++
+                            continue
+                        }
+                        val respBytes = resp.body?.bytes() ?: ByteArray(0)
+                        val type = resp.header("Content-Type").orEmpty()
+                        if (code in listOf(403, 429, 503) && looksLikeCloudflare(resp.headers, respBytes)) {
+                            throw TransportException(
+                                "CLOUDFLARE",
+                                "Cloudflare 验证：${currentUrl.host}",
+                                currentUrl.toString(),
+                                buildJsonObject {
+                                    put("transport", JsonPrimitive("native"))
+                                    put("host", JsonPrimitive(currentUrl.host))
+                                    put("reason", JsonPrimitive("NETWORK"))
+                                },
+                            )
+                        }
+                        val bodyOut = if (responseType == "base64") {
+                            Base64.encodeToString(respBytes, Base64.NO_WRAP)
+                        } else {
+                            decodeText(respBytes, type)
+                        }
+
+                        val headersOut = buildJsonObject {
+                            for (name in resp.headers.names()) {
+                                put(name.lowercase(), JsonPrimitive(resp.headers.values(name).joinToString(", ")))
+                            }
+                        }
+
+                        finalResult = buildJsonObject {
+                            put("status", JsonPrimitive(code))
+                            put("url", JsonPrimitive(currentUrl.toString()))
+                            put("headers", headersOut)
+                            put("body", JsonPrimitive(bodyOut))
+                        }
                     }
                 }
+            } catch (e: TransportException) {
+                throw e
+            } catch (e: IOException) {
+                if (retries < 2 && currentMethod in listOf("GET", "HEAD")) {
+                    retries++
+                    continue
+                }
+                throw e
             }
             if (redirectTo != null) {
                 currentUrl = redirectTo!!
@@ -367,6 +441,26 @@ class HttpService {
             }
         }
         finalResult!!
+    }
+
+    private fun looksLikeCloudflare(headers: okhttp3.Headers, bytes: ByteArray): Boolean {
+        if (headers["cf-mitigated"]?.equals("challenge", true) == true) return true
+        val head = if (bytes.size > 16_384) bytes.copyOf(16_384) else bytes
+        val text = head.toString(Charsets.UTF_8)
+        return Regex("""(?i)(just a moment|attention required|__cf_chl_|cf-challenge|checking your browser)""").containsMatchIn(text)
+    }
+
+    private fun decodeText(bytes: ByteArray, contentType: String): String {
+        val charset = Regex("""(?i)(?:^|;)\s*charset\s*=\s*"?([^";\s]+)""")
+            .find(contentType)?.groupValues?.get(1)?.lowercase()
+        val encoding = when (charset) {
+            "gbk", "gb2312", "gb18030" -> Charset.forName("GB18030")
+            "big5" -> Charset.forName("Big5")
+            "shift_jis", "shift-jis", "sjis" -> Charset.forName("Shift_JIS")
+            "euc-kr", "euckr" -> Charset.forName("EUC-KR")
+            else -> null
+        }
+        return if (encoding != null) String(bytes, encoding) else bytes.toString(Charsets.UTF_8)
     }
 }
 

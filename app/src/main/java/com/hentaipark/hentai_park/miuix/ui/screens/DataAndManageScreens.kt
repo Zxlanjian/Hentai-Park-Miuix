@@ -1152,6 +1152,7 @@ fun SourceSettingsScreen(
     onBack: () -> Unit,
     onOpenSource: (String) -> Unit,
     onOpenWebLogin: (sourceKey: String, url: String, isLogin: Boolean) -> Unit,
+    onAccountChanged: () -> Unit = {},
 ) {
     val settings by container.settings.collectAsState()
     val allPlugins by container.plugins.collectAsState()
@@ -1258,7 +1259,7 @@ fun SourceSettingsScreen(
                     }
                 }
 
-                val pluginSettings = manifest?.settings.orEmpty()
+                val pluginSettings = manifest?.pluginSettings.orEmpty()
                 if (pluginSettings.isNotEmpty()) {
                     item(key = "plugin_cfg") {
                         SmallTitle(text = "插件设置")
@@ -1334,6 +1335,7 @@ fun SourceSettingsScreen(
                                             container.jsEngine.accountLogout(p.key, p.file.ifBlank { "${p.key}.js" })
                                             accountStatus = com.hentaipark.hentai_park.miuix.model.AccountStatus(loggedIn = false)
                                             statusText = "已退出账号"
+                                            onAccountChanged()
                                         }
                                     },
                                 )
@@ -1452,6 +1454,7 @@ fun SourceSettingsScreen(
                             }.onSuccess { name ->
                                 accountStatus = container.jsEngine.accountStatus(p.key, p.file.ifBlank { "${p.key}.js" })
                                 statusText = if (name.isNotBlank()) "登录成功：$name" else "登录成功"
+                                onAccountChanged()
                             }.onFailure { err ->
                                 statusText = "登录失败：${err.message}"
                             }

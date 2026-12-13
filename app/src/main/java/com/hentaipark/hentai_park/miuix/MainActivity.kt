@@ -5,8 +5,11 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -22,12 +25,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -40,6 +45,7 @@ import androidx.navigationevent.NavigationEventInfo
 import androidx.navigationevent.compose.NavigationBackHandler
 import androidx.navigationevent.compose.rememberNavigationEventState
 import com.hentaipark.hentai_park.miuix.data.AppContainer
+import com.hentaipark.hentai_park.miuix.ui.components.ParkInlineAction
 import com.hentaipark.hentai_park.miuix.ui.navigation.MainTab
 import com.hentaipark.hentai_park.miuix.ui.navigation.Route
 import com.hentaipark.hentai_park.miuix.ui.screens.BackupScreen
@@ -67,8 +73,7 @@ import com.hentaipark.hentai_park.miuix.ui.screens.WebVerifyScreen
 import com.hentaipark.hentai_park.miuix.ui.theme.LocalGlassEnabled
 import com.hentaipark.hentai_park.miuix.ui.theme.ParkMiuixTheme
 import com.hentaipark.hentai_park.miuix.ui.theme.rememberParkBackdrop
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.FloatingNavigationBar
 import top.yukonga.miuix.kmp.basic.FloatingNavigationBarItem
@@ -101,6 +106,7 @@ import top.yukonga.miuix.kmp.symbol.SymbolWeights
 import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.utils.PagerNavigationSpringSpec
 import top.yukonga.miuix.kmp.utils.springAnimateToPage
 
 class MainActivity : ComponentActivity() {
@@ -122,9 +128,11 @@ class MainActivity : ComponentActivity() {
             }
 
             ParkMiuixTheme(settings = settings) {
+                var completingOnboarding by remember { mutableStateOf(false) }
                 if (!settings.adultConfirmed || !settings.onboarded) {
                     OnboardingScreen(
                         onComplete = { dim ->
+                            completingOnboarding = true
                             scope.launch {
                                 container.updateSettings {
                                     it.copy(
@@ -137,7 +145,16 @@ class MainActivity : ComponentActivity() {
                         },
                     )
                 } else {
-                    ParkRoot(container = container)
+                    val mainVisible = remember {
+                        MutableTransitionState(!completingOnboarding).apply { targetState = true }
+                    }
+                    AnimatedVisibility(
+                        visibleState = mainVisible,
+                        enter = fadeIn(tween(durationMillis = 180)),
+                        modifier = Modifier.fillMaxSize().background(MiuixTheme.colorScheme.surface),
+                    ) {
+                        ParkRoot(container = container)
+                    }
                 }
             }
         }
@@ -307,6 +324,7 @@ private fun ParkRoot(container: AppContainer) {
                     onBack = { pop() },
                     onOpenSource = { sk -> pushUnique(Route.SourceBrowse(sk)) },
                     onOpenWebLogin = { sk, url, isLogin -> pushUnique(Route.WebVerify(sk, url, isLogin)) },
+                    onAccountChanged = { accountRevision++ },
                 )
             }
 
@@ -368,43 +386,34 @@ private fun ParkAppShell(
     val pagerState = rememberPagerState(pageCount = { tabs.size })
     val scope = rememberCoroutineScope()
 
-    // Shared SelectionCoordinator with intent lock
-    var selectedIndex by remember { mutableIntStateOf(0) }
-    var isNavigating by remember { mutableIntStateOf(0) }
-    var generation by remember { mutableIntStateOf(0) }
-    var activeJob by remember { mutableIntStateOf(0) }
-    val jobHolder = remember { arrayOfNulls<Job>(1) }
+    // Keep the tapped tab highlighted while crossing intermediate pages. A drag
+    // cancels the spring and hands selection straight back to the pager.
+    var navigationTarget by remember { mutableStateOf<Int?>(null) }
+    var navigationGeneration by remember { mutableIntStateOf(0) }
+    val selectedIndex = navigationTarget ?: pagerState.currentPage
+    val homeIndex = MainTab.DISCOVER.ordinal
 
     fun selectTab(target: Int) {
-        if (target !in tabs.indices) return
-        val token = ++generation
-        jobHolder[0]?.cancel()
-        selectedIndex = target
-        isNavigating = 1
-        jobHolder[0] = scope.launch {
+        if (target !in tabs.indices || navigationTarget == target) return
+        if (navigationTarget == null && !pagerState.isScrollInProgress &&
+            pagerState.currentPage == target && pagerState.currentPageOffsetFraction == 0f
+        ) return
+        val generation = ++navigationGeneration
+        navigationTarget = target
+        // The pager's UserInput mutation cancels the previous spring immediately.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
-                pagerState.scrollToPage(target)
-            } catch (c: CancellationException) {
-                throw c
+                pagerState.springAnimateToPage(target)
             } finally {
-                if (token == generation) {
-                    isNavigating = 0
-                    selectedIndex = pagerState.currentPage
-                }
+                if (navigationGeneration == generation) navigationTarget = null
             }
-        }
-    }
-
-    LaunchedEffect(pagerState.currentPage) {
-        if (isNavigating == 0) {
-            selectedIndex = pagerState.currentPage
         }
     }
 
     NavigationBackHandler(
         state = rememberNavigationEventState(NavigationEventInfo.None),
-        isBackEnabled = selectedIndex != 0,
-        onBackCompleted = { selectTab(0) },
+        isBackEnabled = selectedIndex != homeIndex || navigationTarget != null,
+        onBackCompleted = { selectTab(homeIndex) },
     )
 
     val iconsRegular = remember {
@@ -558,6 +567,7 @@ private fun MainPagerContent(
 ) {
     HorizontalPager(
         state = pagerState,
+        flingBehavior = PagerDefaults.flingBehavior(pagerState, snapAnimationSpec = PagerNavigationSpringSpec),
         beyondViewportPageCount = 1,
         overscrollEffect = null,
         modifier = Modifier.fillMaxSize(),
@@ -615,6 +625,7 @@ private fun IncognitoBanner(onDisable: () -> Unit) {
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Row(
+            modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -630,11 +641,6 @@ private fun IncognitoBanner(onDisable: () -> Unit) {
                 color = MiuixTheme.colorScheme.background,
             )
         }
-        Text(
-            text = "关闭",
-            style = MiuixTheme.textStyles.footnote1,
-            color = MiuixTheme.colorScheme.primary,
-            modifier = Modifier.clickable(onClick = onDisable),
-        )
+        ParkInlineAction(text = "关闭", onClick = onDisable, primary = false)
     }
 }

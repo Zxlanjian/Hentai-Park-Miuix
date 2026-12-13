@@ -62,6 +62,7 @@ data class FeedDef(
     val key: String,
     val name: String,
     val subtitle: String? = null,
+    val options: List<FilterDef> = emptyList(),
 )
 
 @Serializable
@@ -120,6 +121,19 @@ data class SourceSettingDef(
     val options: List<OptionChoice> = emptyList(),
 )
 
+/** Site-declared age/access confirmation flow. Selectors are evaluated inside the live page. */
+@Serializable
+data class ConfirmationDef(
+    val gateSelector: String = "",
+    val readySelector: String = "",
+    val requiredCookies: List<String> = emptyList(),
+    val clickSelector: String = "",
+    val checkSelector: String = "",
+    val birthYearSelector: String = "",
+    val birthMonthSelector: String = "",
+    val birthDaySelector: String = "",
+)
+
 @Serializable
 data class AccountFieldDef(
     val key: String,
@@ -169,10 +183,27 @@ data class SourceManifest(
     val searchFilters: List<FilterDef> = emptyList(),
     val settings: List<SourceSettingDef> = emptyList(),
     val account: AccountDef? = null,
+    val confirmation: ConfirmationDef? = null,
     val capabilities: SourceCapabilities = SourceCapabilities(),
     val imageHeaders: Map<String, String> = emptyMap(),
     val metadataOnly: Boolean = false,
-)
+) {
+    // Keep the plugin's setting schema for saved profiles and official overrides.
+    val browseGenre: SourceSettingDef?
+        get() = if (key == "hanime1") settings.firstOrNull {
+            it.key == "genre" && it.type == "select" && it.options.isNotEmpty()
+        } else null
+
+    val pluginSettings: List<SourceSettingDef>
+        get() = browseGenre?.let { settings - it } ?: settings
+
+    fun selectedGenre(saved: String?): OptionChoice? {
+        val genre = browseGenre ?: return null
+        return genre.options.firstOrNull { it.value == saved }
+            ?: genre.options.firstOrNull { it.value == genre.defaultValue }
+            ?: genre.options.first()
+    }
+}
 
 @Serializable
 data class InstalledPluginRecord(

@@ -4,6 +4,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
+val miuixVersion = "0.9.5-rc06"
+
 android {
     namespace = "com.hentaipark.hentai_park.miuix"
     compileSdk = 37
@@ -15,6 +17,7 @@ android {
         targetSdk = 37
         versionCode = 1
         versionName = "0.15.6-miuix1"
+        buildConfigField("String", "MIUIX_VERSION", "\"$miuixVersion\"")
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -87,14 +90,13 @@ dependencies {
     implementation("androidx.navigationevent:navigationevent:1.2.0")
     implementation("androidx.navigationevent:navigationevent-compose:1.2.0")
 
-    // Miuix 0.9.5-rc05 (OS4 Glass + Preference + Symbols + Nav)
-    implementation("top.yukonga.miuix.kmp:miuix-ui-android:0.9.5-rc05")
-    implementation("top.yukonga.miuix.kmp:miuix-icons-symbol-android:0.9.5-rc05")
-    implementation("top.yukonga.miuix.kmp:miuix-nav-android:0.9.5-rc05")
-    implementation("top.yukonga.miuix.kmp:miuix-preference-android:0.9.5-rc05")
-    implementation("top.yukonga.miuix.kmp:miuix-blur-android:0.9.5-rc05")
-    implementation("top.yukonga.miuix.kmp:miuix-material-android:0.9.5-rc05")
-    implementation("top.yukonga.miuix.kmp:miuix-glass-android:0.9.5-rc05")
+    implementation("top.yukonga.miuix.kmp:miuix-ui-android:$miuixVersion")
+    implementation("top.yukonga.miuix.kmp:miuix-icons-symbol-android:$miuixVersion")
+    implementation("top.yukonga.miuix.kmp:miuix-nav-android:$miuixVersion")
+    implementation("top.yukonga.miuix.kmp:miuix-preference-android:$miuixVersion")
+    implementation("top.yukonga.miuix.kmp:miuix-blur-android:$miuixVersion")
+    implementation("top.yukonga.miuix.kmp:miuix-material-android:$miuixVersion")
+    implementation("top.yukonga.miuix.kmp:miuix-glass-android:$miuixVersion")
 
     // Serialization & Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")

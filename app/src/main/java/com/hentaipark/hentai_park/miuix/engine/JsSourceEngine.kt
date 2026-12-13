@@ -12,6 +12,7 @@ import android.webkit.WebViewClient
 import com.hentaipark.hentai_park.miuix.model.AuthorSearchSpec
 import com.hentaipark.hentai_park.miuix.model.ChapterItem
 import com.hentaipark.hentai_park.miuix.model.CommentItem
+import com.hentaipark.hentai_park.miuix.model.ConfirmationDef
 import com.hentaipark.hentai_park.miuix.model.FeedDef
 import com.hentaipark.hentai_park.miuix.model.FilterDef
 import com.hentaipark.hentai_park.miuix.model.OptionChoice
@@ -55,16 +56,37 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
+internal fun SourceManifest.feedRequest(
+    feedKey: String,
+    page: Int,
+    cursor: String?,
+    savedGenre: String?,
+    forceRefresh: Boolean,
+): JsonObject = buildJsonObject {
+    put("page", JsonPrimitive(page))
+    if (page > 1 && !cursor.isNullOrBlank()) put("cursor", JsonPrimitive(cursor))
+    if (forceRefresh && page == 1) put("forceRefresh", JsonPrimitive(true))
+    val feed = feeds.firstOrNull { it.key == feedKey }
+    put("options", buildJsonObject {
+        feed?.options?.forEach { filter ->
+            filter.defaultJson?.let { put(filter.key, it) }
+        }
+        // The category feed's default is "全部", even when the user selected a genre.
+        selectedGenre(savedGenre)?.let { put("genre", JsonPrimitive(it.value)) }
+    })
+}
+
 class JsSourceEngine(
     private val context: Context,
     private val httpService: HttpService,
     private val sourceSettings: (String) -> Map<String, String> = { emptyMap() },
+    private val adultConfirmed: () -> Boolean = { true },
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val runtimes = ConcurrentHashMap<String, SourceRuntime>()
     private val loadMutex = Mutex()
-    private val browserFetcher = BrowserSourceFetcher(context, httpService)
+    private val browserFetcher = BrowserSourceFetcher(context, httpService, adultConfirmed)
     private val runtimeJs: String by lazy {
         context.assets.open("runtime/park_runtime.js").bufferedReader().use { it.readText() }
     }
@@ -143,7 +165,7 @@ class JsSourceEngine(
         }
 
         val envelope = try {
-            withTimeout(35_000) { deferred.await() }.jsonObject
+            withTimeout(90_000) { deferred.await() }.jsonObject
         } finally {
             runtime.pendingCalls.remove(callId)
         }
@@ -161,7 +183,9 @@ class JsSourceEngine(
 
     suspend fun updateSettings(key: String, values: Map<String, String>) {
         val runtime = runtimes[key] ?: return
-        val encoded = JsonObject(values.mapValues { JsonPrimitive(it.value) })
+        val effective = values.toMutableMap()
+        if (key == "hanime1" && "genre" !in effective) effective["genre"] = "全部"
+        val encoded = JsonObject(effective.mapValues { JsonPrimitive(it.value) })
         val applied = CompletableDeferred<Unit>()
         withContext(Dispatchers.Main.immediate) {
             runtime.webView.evaluateJavascript(
@@ -219,13 +243,11 @@ class JsSourceEngine(
         feedKey: String?,
         page: Int = 1,
         cursor: String? = null,
+        forceRefresh: Boolean = false,
     ): WorkPage {
         val manifest = ensureLoaded(key, scriptPath)
         val effectiveFeed = feedKey ?: manifest.defaultFeed ?: manifest.feeds.firstOrNull()?.key ?: "latest"
-        val req = buildJsonObject {
-            put("page", JsonPrimitive(page))
-            if (!cursor.isNullOrBlank()) put("cursor", JsonPrimitive(cursor))
-        }
+        val req = manifest.feedRequest(effectiveFeed, page, cursor, sourceSettings(key)["genre"], forceRefresh)
         val value = invoke(key, scriptPath, "feed", listOf(JsonPrimitive(effectiveFeed), req))
         return parseWorkPage(value, key, manifest.imageHeaders, page)
     }
@@ -328,8 +350,10 @@ class JsSourceEngine(
         val readyDeferred = CompletableDeferred<JsonObject>()
         val webView = WebView(context)
         val declaredDomains = java.util.concurrent.atomic.AtomicReference<List<String>>(emptyList())
+        val declaredConfirmation = java.util.concurrent.atomic.AtomicReference<ConfirmationDef?>(null)
         val settings = webView.settings
         settings.javaScriptEnabled = true
+        settings.userAgentString = httpService.userAgent
         settings.allowFileAccess = false
         settings.allowContentAccess = false
         settings.domStorageEnabled = false
@@ -340,8 +364,11 @@ class JsSourceEngine(
 
         val bridge = object {
             @JavascriptInterface
-            fun onDeclaredDomains(domainsJson: String) {
+            fun onDeclaredDomains(domainsJson: String, confirmationJson: String) {
                 declaredDomains.set(json.parseToJsonElement(domainsJson).jsonArray.map { it.jsonPrimitive.content })
+                declaredConfirmation.set(parseConfirmation(runCatching {
+                    json.parseToJsonElement(confirmationJson)
+                }.getOrNull()))
             }
 
             @JavascriptInterface
@@ -360,7 +387,7 @@ class JsSourceEngine(
                             "park_request", "park_chat_request" -> {
                                 val obj = payload?.jsonObject ?: buildJsonObject {}
                                 when (obj["mode"]?.jsonPrimitive?.content ?: "native") {
-                                    "browser" -> browserFetcher.request(key, obj, declaredDomains.get())
+                                    "browser" -> browserFetcher.request(key, obj, declaredDomains.get(), declaredConfirmation.get())
                                     "native", "auto" -> httpService.sourceRequest(key, obj)
                                     else -> throw TransportException("UNSUPPORTED", "Unsupported request mode", obj["url"]?.jsonPrimitive?.content)
                                 }
@@ -555,11 +582,19 @@ class JsSourceEngine(
                         window.__parkNormalizeSettings = normalizeSettings;
                         var pending = Park.__pending;
                         var sourceKey = (pending && pending.key) || ${JsonPrimitive(key)};
-                        window.__AndroidHost.onDeclaredDomains(JSON.stringify((Park.manifest(sourceKey) || {}).domains || []));
+                        var sourceManifest = Park.manifest(sourceKey) || {};
+                        window.__AndroidHost.onDeclaredDomains(
+                            JSON.stringify(sourceManifest.domains || []),
+                            JSON.stringify((sourceManifest.network && sourceManifest.network.confirmation) || null)
+                        );
                         var savedState = $savedState;
+                        var effectiveSettings = normalizeSettings(sourceKey, ${JsonObject(sourceSettings(key).mapValues { JsonPrimitive(it.value) })});
+                        if (sourceKey === 'hanime1' && !Object.prototype.hasOwnProperty.call(effectiveSettings, 'genre')) {
+                            effectiveSettings.genre = '全部';
+                        }
                         savedState = {
                             data: savedState || {},
-                            settings: normalizeSettings(sourceKey, ${JsonObject(sourceSettings(key).mapValues { JsonPrimitive(it.value) })})
+                            settings: effectiveSettings
                         };
                         Promise.resolve().then(function() {
                             return Park.setup(sourceKey, savedState || {}, { waitForInit: true });
@@ -601,6 +636,9 @@ class JsSourceEngine(
                 key = feedKey,
                 name = feedLabel,
                 subtitle = f["subtitle"]?.jsonPrimitive?.content,
+                options = (f["options"] as? JsonArray)?.mapNotNull { option ->
+                    (option as? JsonObject)?.let { parseFilterDef(it) }
+                } ?: emptyList(),
             )
         } ?: emptyList()
 
@@ -617,26 +655,10 @@ class JsSourceEngine(
         } ?: emptyList()
 
         val filters = (obj["searchFilters"] as? JsonArray)?.mapNotNull { el ->
-            val f = el as? JsonObject ?: return@mapNotNull null
-            val optList = (f["values"] as? JsonArray) ?: (f["options"] as? JsonArray)
-            val opts = optList?.mapNotNull { o ->
-                val oo = o as? JsonObject ?: return@mapNotNull null
-                OptionChoice(
-                    value = oo["value"]?.jsonPrimitive?.content ?: return@mapNotNull null,
-                    label = oo["label"]?.jsonPrimitive?.content ?: "",
-                )
-            } ?: emptyList()
-            FilterDef(
-                key = f["key"]?.jsonPrimitive?.content ?: return@mapNotNull null,
-                name = f["label"]?.jsonPrimitive?.content ?: f["name"]?.jsonPrimitive?.content ?: "",
-                type = f["type"]?.jsonPrimitive?.content ?: "select",
-                defaultValue = (f["default"] as? JsonPrimitive)?.content ?: (f["defaultValue"] as? JsonPrimitive)?.content,
-                defaultJson = f["default"] ?: f["defaultValue"],
-                options = opts,
-            )
+            (el as? JsonObject)?.let { parseFilterDef(it) }
         } ?: emptyList()
 
-        val sourceSettings = (obj["settings"] as? JsonArray)?.mapNotNull { el ->
+        val sourceSettingsRaw = (obj["settings"] as? JsonArray)?.mapNotNull { el ->
             val s = el as? JsonObject ?: return@mapNotNull null
             val optList = (s["options"] as? JsonArray) ?: (s["values"] as? JsonArray)
             val opts = optList?.mapNotNull { o ->
@@ -654,6 +676,15 @@ class JsSourceEngine(
                 options = opts,
             )
         } ?: emptyList()
+        // The bundled Hanime1 plugin used to default to "裏番". Some devices run an
+        // older official override, so enforce the user-facing default here as well.
+        val sourceSettings = if (fallbackKey == "hanime1") {
+            sourceSettingsRaw.map { def ->
+                if (def.key == "genre" && def.defaultValue == "裏番") def.copy(defaultValue = "全部") else def
+            }
+        } else {
+            sourceSettingsRaw
+        }
 
         val accObj = obj["account"] as? JsonObject
         val accountDef = accObj?.let { a ->
@@ -717,9 +748,54 @@ class JsSourceEngine(
             searchFilters = filters,
             settings = sourceSettings,
             account = accountDef,
+            confirmation = parseConfirmation((obj["network"] as? JsonObject)?.get("confirmation")),
             capabilities = caps,
             imageHeaders = parseHeadersMap(obj["imageHeaders"]),
             metadataOnly = obj["metadataOnly"]?.jsonPrimitive?.booleanOrNull ?: false,
+        )
+    }
+
+    private fun parseFilterDef(f: JsonObject): FilterDef? {
+        val optList = (f["values"] as? JsonArray) ?: (f["options"] as? JsonArray)
+        val opts = optList?.mapNotNull { o ->
+            val oo = o as? JsonObject ?: return@mapNotNull null
+            OptionChoice(
+                value = oo["value"]?.jsonPrimitive?.content ?: return@mapNotNull null,
+                label = oo["label"]?.jsonPrimitive?.content ?: "",
+            )
+        } ?: emptyList()
+        return FilterDef(
+            key = f["key"]?.jsonPrimitive?.content ?: return null,
+            name = f["label"]?.jsonPrimitive?.content ?: f["name"]?.jsonPrimitive?.content ?: "",
+            type = f["type"]?.jsonPrimitive?.content ?: "select",
+            defaultValue = (f["default"] as? JsonPrimitive)?.content
+                ?: (f["defaultValue"] as? JsonPrimitive)?.content,
+            defaultJson = f["default"] ?: f["defaultValue"],
+            options = opts,
+        )
+    }
+
+    private fun parseConfirmation(el: JsonElement?): ConfirmationDef? {
+        val raw = el as? JsonObject ?: return null
+        fun text(obj: JsonObject?, key: String): String =
+            obj?.get(key)?.jsonPrimitive?.content?.trim().orEmpty()
+        val gate = text(raw, "selector")
+        val ready = text(raw, "readySelector")
+        if (gate.isEmpty() || ready.isEmpty()) return null
+        val auto = raw["auto"] as? JsonObject
+        val birth = auto?.get("birthDate") as? JsonObject
+        val cookies = (raw["requiredCookies"] as? JsonArray)?.mapNotNull {
+            (it as? JsonPrimitive)?.content?.takeIf { name -> name.isNotBlank() }
+        } ?: emptyList()
+        return ConfirmationDef(
+            gateSelector = gate,
+            readySelector = ready,
+            requiredCookies = cookies,
+            clickSelector = text(auto, "clickSelector"),
+            checkSelector = text(auto, "checkSelector"),
+            birthYearSelector = text(birth, "yearSelector"),
+            birthMonthSelector = text(birth, "monthSelector"),
+            birthDaySelector = text(birth, "daySelector"),
         )
     }
 
@@ -738,9 +814,13 @@ class JsSourceEngine(
         return WorkPage(
             items = items,
             page = (obj["page"] as? JsonPrimitive)?.intOrNull ?: reqPage,
-            totalPages = (obj["totalPages"] as? JsonPrimitive)?.intOrNull,
-            hasNext = (obj["hasNext"] as? JsonPrimitive)?.booleanOrNull ?: false,
-            cursor = (obj["cursor"] as? JsonPrimitive)?.contentOrNull,
+            totalPages = (obj["totalPages"] as? JsonPrimitive)?.intOrNull
+                ?: (obj["total_pages"] as? JsonPrimitive)?.intOrNull,
+            hasNext = (obj["hasNext"] as? JsonPrimitive)?.booleanOrNull
+                ?: (obj["has_next"] as? JsonPrimitive)?.booleanOrNull
+                ?: false,
+            cursor = (obj["cursor"] as? JsonPrimitive)?.contentOrNull
+                ?: (obj["nextCursor"] as? JsonPrimitive)?.contentOrNull,
         )
     }
 

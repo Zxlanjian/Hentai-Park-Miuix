@@ -412,9 +412,9 @@ class SourceUpdaterService(
     }
 
     private val repoChannels = listOf(
-        "sources" to "https://raw.githubusercontent.com/drdon1234/Hentai-Park/sources/index.json",
-        "reverse-search" to "https://raw.githubusercontent.com/drdon1234/Hentai-Park/reverse-search/index.json",
-        "metadata" to "https://raw.githubusercontent.com/drdon1234/Hentai-Park/metadata/index.json",
+        "sources" to "https://raw.githubusercontent.com/twobirdsfly/Hentai-Park/sources/index.json",
+        "reverse-search" to "https://raw.githubusercontent.com/twobirdsfly/Hentai-Park/reverse-search/index.json",
+        "metadata" to "https://raw.githubusercontent.com/twobirdsfly/Hentai-Park/metadata/index.json",
     )
 
     suspend fun checkUpdates(): SourceCheckResult = withContext(Dispatchers.IO) {

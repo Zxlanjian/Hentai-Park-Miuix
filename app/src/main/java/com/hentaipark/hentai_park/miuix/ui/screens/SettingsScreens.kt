@@ -955,7 +955,7 @@ fun SettingsDetailScreen(
                                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                     )
                                     Text(
-                                        text = "基于 HentaiPark v0.15.6 原版布局与 JS 插件协议，采用原生 Kotlin + Compose + Miuix 0.9.5-rc05 (HyperOS 4 Glass 风格) 完整重构。",
+                                        text = "基于 HentaiPark v0.15.6 的布局与 JS 插件协议，使用 Kotlin、Compose 和 Miuix ${BuildConfig.MIUIX_VERSION}。",
                                         style = MiuixTheme.textStyles.body2,
                                     )
                                 }

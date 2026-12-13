@@ -1,7 +1,6 @@
 package com.hentaipark.hentai_park.miuix
 
 import android.app.Application
-import android.webkit.WebView
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
@@ -23,10 +22,6 @@ class ParkApp : Application(), SingletonImageLoader.Factory {
         super.onCreate()
         instance = this
         container = AppContainer(this)
-        val ua = runCatching { WebView(this).settings.userAgentString }.getOrNull()
-        if (!ua.isNullOrBlank()) {
-            container.httpService.userAgent = ua
-        }
         appScope.launch(Dispatchers.IO) {
             container.initialize()
         }
