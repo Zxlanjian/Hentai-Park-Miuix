@@ -33,7 +33,6 @@ import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 class PartitionCookieJar : CookieJar {
@@ -50,12 +49,14 @@ class PartitionCookieJar : CookieJar {
     fun saveCookies(partition: String, url: HttpUrl, cookies: List<Cookie>) {
         val hostMap = partitions.getOrPut(partition) { ConcurrentHashMap() }
         val existing = hostMap.getOrPut(url.host) { mutableListOf() }
-        synchronized(existing) {
-            for (c in cookies) {
-                existing.removeAll { it.name == c.name && it.domain == c.domain && it.path == c.path }
-                if (c.expiresAt > System.currentTimeMillis()) {
-                    existing.add(c)
+        for (c in cookies) {
+            hostMap.values.forEach { list ->
+                synchronized(list) {
+                    list.removeAll { it.name == c.name && it.domain == c.domain && it.path == c.path }
                 }
+            }
+            if (c.expiresAt > System.currentTimeMillis()) {
+                synchronized(existing) { existing.add(c) }
             }
         }
         persistPartition(partition)
@@ -82,7 +83,7 @@ class PartitionCookieJar : CookieJar {
                                 Cookie.Builder()
                                     .name(c.name)
                                     .value(c.value)
-                                    .domain(c.domain)
+                                    .apply { if (c.hostOnly) hostOnlyDomain(c.domain) else domain(c.domain) }
                                     .path(c.path)
                                     .expiresAt(System.currentTimeMillis() + 30L * 86400_000L)
                                     .apply { if (c.secure) secure(); if (c.httpOnly) httpOnly() }
@@ -112,7 +113,7 @@ class PartitionCookieJar : CookieJar {
                         list.filter { it.expiresAt > now }.map { c ->
                             // Ensure session cookies don't lose expiresAt=253402300799999 or get dropped
                             if (c.persistent) c.toString()
-                            else "${c.name}=${c.value}; Domain=${c.domain}; Path=${c.path}; Max-Age=2592000"
+                            else "${c}; Max-Age=2592000"
                         }
                     }
                     if (valid.isNotEmpty()) {
@@ -139,6 +140,53 @@ class PartitionCookieJar : CookieJar {
             }
         }
         return result
+    }
+
+    fun browserCookies(partition: String): List<Cookie> {
+        val now = System.currentTimeMillis()
+        return partitions[partition]?.values?.flatMap { list ->
+            synchronized(list) { list.filter { it.expiresAt > now } }
+        }?.distinctBy { Triple(it.name, it.domain, it.path) }.orEmpty()
+    }
+
+    fun importBrowserCookies(partition: String, url: HttpUrl, header: String?): Map<String, String> {
+        // CookieManager exposes only name/value pairs. Keep known scope metadata;
+        // unknown cookies must stay host-only, never guess an apex domain.
+        val previous = loadCookies(partition, url)
+        val values = linkedMapOf<String, String>()
+        val imported = header.orEmpty().split(';').mapNotNull { part ->
+            val index = part.indexOf('=')
+            if (index <= 0) return@mapNotNull null
+            val name = part.substring(0, index).trim()
+            val value = part.substring(index + 1).trim()
+            val candidates = previous.filter { it.name == name }
+            val old = candidates.firstOrNull { it.value == value } ?: candidates.singleOrNull()
+            val cookie = runCatching {
+                Cookie.Builder().name(name).value(value)
+                    .apply {
+                        if (old != null && !old.hostOnly) domain(old.domain)
+                        else hostOnlyDomain(old?.domain ?: url.host)
+                        path(old?.path ?: "/")
+                        if (old?.secure ?: url.isHttps) secure()
+                        if (old?.httpOnly == true) httpOnly()
+                        if (old?.persistent == true) expiresAt(old.expiresAt)
+                    }.build()
+            }.getOrNull() ?: return@mapNotNull null
+            values.putIfAbsent(name, value)
+            cookie
+        }
+        // The header is authoritative only for cookies visible at this exact URL.
+        partitions[partition]?.values?.forEach { list ->
+            synchronized(list) {
+                list.removeAll { cookie ->
+                    cookie.matches(url) && imported.none {
+                        it.name == cookie.name && it.domain == cookie.domain && it.path == cookie.path
+                    }
+                }
+            }
+        }
+        saveCookies(partition, url, imported)
+        return values
     }
 
     fun getHeader(partition: String, urlString: String): String {
@@ -332,15 +380,34 @@ object CryptoBridge {
             "uuid" -> JsonPrimitive(UUID.randomUUID().toString())
             "randomBytes" -> {
                 val len = obj?.get("length")?.jsonPrimitive?.content?.toIntOrNull()
-                    ?: arr?.getOrNull(0)?.jsonPrimitive?.content?.toIntOrNull()
-                    ?: 16
-                val bytes = ByteArray(len.coerceIn(1, 4096))
+                    ?: throw IllegalArgumentException("Invalid random byte length")
+                require(len in 1..65536) { "Invalid random byte length" }
+                val bytes = ByteArray(len)
                 rng.nextBytes(bytes)
-                JsonPrimitive(Base64.encodeToString(bytes, Base64.NO_WRAP))
+                byteArrayJson(bytes)
+            }
+            "digestBytes" -> {
+                val algorithm = when (obj?.get("algorithm")?.jsonPrimitive?.content) {
+                    "sha1" -> "SHA-1"
+                    "sha256" -> "SHA-256"
+                    else -> throw IllegalArgumentException("Invalid digest algorithm")
+                }
+                val values = obj?.get("bytes") as? JsonArray
+                    ?: throw IllegalArgumentException("Invalid digest bytes")
+                require(values.size <= 2097152) { "Digest input too large" }
+                val bytes = values.map {
+                    val n = (it as? JsonPrimitive)?.content?.toIntOrNull()
+                    require(n != null && n in 0..255) { "Invalid digest byte" }
+                    n.toByte()
+                }.toByteArray()
+                byteArrayJson(MessageDigest.getInstance(algorithm).digest(bytes))
             }
             "md5Hex" -> {
-                val text = extractTextArg(args)
-                JsonPrimitive(digestHex("MD5", text.toByteArray(Charsets.UTF_8)))
+                val texts = obj?.get("text") as? JsonArray
+                val text = if (texts == null) extractTextArg(args) else ""
+                if (texts != null) JsonArray(texts.map {
+                    JsonPrimitive(digestHex("MD5", it.jsonPrimitive.content.toByteArray(Charsets.UTF_8)))
+                }) else JsonPrimitive(digestHex("MD5", text.toByteArray(Charsets.UTF_8)))
             }
             "sha256Hex" -> {
                 val text = extractTextArg(args)
@@ -358,7 +425,7 @@ object CryptoBridge {
                 JsonPrimitive(mac.doFinal(text.toByteArray(Charsets.UTF_8)).toHex())
             }
             "aesEcbDecrypt" -> {
-                val b64 = obj?.get("data")?.jsonPrimitive?.content
+                val b64 = obj?.get("base64")?.jsonPrimitive?.content
                     ?: arr?.getOrNull(0)?.jsonPrimitive?.content
                     ?: ""
                 val key = obj?.get("key")?.jsonPrimitive?.content
@@ -369,26 +436,33 @@ object CryptoBridge {
                 val out = cipher.doFinal(Base64.decode(b64, Base64.DEFAULT))
                 JsonPrimitive(out.toString(Charsets.UTF_8))
             }
-            "aesGcmDecrypt" -> {
-                val b64 = obj?.get("data")?.jsonPrimitive?.content ?: ""
-                val keyHex = obj?.get("key")?.jsonPrimitive?.content ?: ""
-                val ivHex = obj?.get("iv")?.jsonPrimitive?.content ?: ""
-                val aad = obj?.get("aad")?.jsonPrimitive?.content
-                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-                cipher.init(
-                    Cipher.DECRYPT_MODE,
-                    SecretKeySpec(hexToBytes(keyHex), "AES"),
-                    GCMParameterSpec(128, hexToBytes(ivHex)),
-                )
-                if (!aad.isNullOrEmpty()) {
-                    cipher.updateAAD(aad.toByteArray(Charsets.UTF_8))
+            "aesGcmEncrypt", "aesGcmDecrypt" -> {
+                fun hex(name: String, maximum: Int = 4096, empty: Boolean = false): ByteArray {
+                    val value = obj?.get(name)?.jsonPrimitive?.content
+                        ?: if (name == "aad") "" else throw IllegalArgumentException("Missing $name")
+                    require(value.length <= maximum * 2 && (empty || value.isNotEmpty())) { "Invalid $name" }
+                    return hexToBytes(value)
                 }
-                val out = cipher.doFinal(Base64.decode(b64, Base64.DEFAULT))
-                JsonPrimitive(out.toString(Charsets.UTF_8))
+                val encrypt = op == "aesGcmEncrypt"
+                val key = hex("key")
+                val iv = hex("iv")
+                val data = hex(if (encrypt) "plaintext" else "ciphertext", if (encrypt) 4080 else 4096, encrypt)
+                val aad = hex("aad", empty = true)
+                require(key.size in listOf(16, 24, 32) && iv.size == 12 && (encrypt || data.size >= 16)) {
+                    "Invalid AES-GCM parameters"
+                }
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(if (encrypt) Cipher.ENCRYPT_MODE else Cipher.DECRYPT_MODE,
+                    SecretKeySpec(key, "AES"), GCMParameterSpec(128, iv))
+                if (aad.isNotEmpty()) cipher.updateAAD(aad)
+                // JCA returns ciphertext followed by its 16-byte tag; doFinal verifies on decrypt.
+                byteArrayJson(cipher.doFinal(data))
             }
-            else -> JsonPrimitive("")
+            else -> throw UnsupportedOperationException("Unsupported crypto operation: $op")
         }
     }
+
+    private fun byteArrayJson(bytes: ByteArray) = JsonArray(bytes.map { JsonPrimitive(it.toInt() and 255) })
 
     private fun extractTextArg(args: JsonElement?): String {
         return when (args) {
@@ -408,7 +482,8 @@ object CryptoBridge {
     private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
 
     private fun hexToBytes(hex: String): ByteArray {
-        val clean = hex.trim()
+        val clean = hex
+        require(clean.length % 2 == 0 && clean.all { it in "0123456789abcdefABCDEF" }) { "Invalid hex bytes" }
         return ByteArray(clean.length / 2) { i ->
             clean.substring(i * 2, i * 2 + 2).toInt(16).toByte()
         }

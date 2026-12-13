@@ -81,7 +81,7 @@ class AppContainer(private val context: Context) {
     val downloadsDir = File(context.filesDir, "park_downloads").apply { mkdirs() }
 
     val httpService = HttpService()
-    val jsEngine = JsSourceEngine(context, httpService)
+    val jsEngine = JsSourceEngine(context, httpService) { key -> settings.value.sourceSettings[key].orEmpty() }
     val backupService by lazy { BackupService(context, this) }
     val sourceUpdater by lazy { SourceUpdaterService(context, httpService, this) }
 
@@ -354,10 +354,17 @@ class AppContainer(private val context: Context) {
     }
 
     suspend fun updateSettings(transform: (AppSettingsData) -> AppSettingsData) {
-        val updated = transform(_settings.value)
+        val previous = _settings.value
+        val updated = transform(previous)
         _settings.value = updated
         httpService.updateProxy(updated.proxy)
         settingsStore.save(updated)
+        (previous.sourceSettings.keys + updated.sourceSettings.keys).forEach { key ->
+            val values = updated.sourceSettings[key].orEmpty()
+            if (previous.sourceSettings[key] != updated.sourceSettings[key]) {
+                jsEngine.updateSettings(key, values)
+            }
+        }
     }
 
     suspend fun toggleFavorite(detail: WorkDetail, categoryId: String = "default"): Boolean {

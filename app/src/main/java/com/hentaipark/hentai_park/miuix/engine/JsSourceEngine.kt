@@ -25,6 +25,7 @@ import com.hentaipark.hentai_park.miuix.model.VideoSourceItem
 import com.hentaipark.hentai_park.miuix.model.WorkDetail
 import com.hentaipark.hentai_park.miuix.model.WorkItem
 import com.hentaipark.hentai_park.miuix.model.WorkPage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -57,11 +58,13 @@ import java.util.concurrent.ConcurrentHashMap
 class JsSourceEngine(
     private val context: Context,
     private val httpService: HttpService,
+    private val sourceSettings: (String) -> Map<String, String> = { emptyMap() },
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val runtimes = ConcurrentHashMap<String, SourceRuntime>()
     private val loadMutex = Mutex()
+    private val browserFetcher = BrowserSourceFetcher(context, httpService)
     private val runtimeJs: String by lazy {
         context.assets.open("runtime/park_runtime.js").bufferedReader().use { it.readText() }
     }
@@ -139,15 +142,33 @@ class JsSourceEngine(
             runtime.webView.evaluateJavascript(js, null)
         }
 
-        val envelope = withTimeout(35_000) { deferred.await() }.jsonObject
+        val envelope = try {
+            withTimeout(35_000) { deferred.await() }.jsonObject
+        } finally {
+            runtime.pendingCalls.remove(callId)
+        }
         val ok = envelope["ok"]?.jsonPrimitive?.booleanOrNull ?: false
         if (!ok) {
             val errObj = envelope["error"] as? JsonObject
             val code = errObj?.get("code")?.jsonPrimitive?.content ?: "ERROR"
             val msg = errObj?.get("message")?.jsonPrimitive?.content ?: "Plugin call failed"
-            throw IllegalStateException("[$code] $msg")
+            throw com.hentaipark.hentai_park.miuix.model.SourceCallException(
+                code, msg, (errObj?.get("url") as? JsonPrimitive)?.contentOrNull,
+            )
         }
         return envelope["value"] ?: JsonNull
+    }
+
+    suspend fun updateSettings(key: String, values: Map<String, String>) {
+        val runtime = runtimes[key] ?: return
+        val encoded = JsonObject(values.mapValues { JsonPrimitive(it.value) })
+        val applied = CompletableDeferred<Unit>()
+        withContext(Dispatchers.Main.immediate) {
+            runtime.webView.evaluateJavascript(
+                "Park.updateSettings(${JsonPrimitive(key)}, window.__parkNormalizeSettings(${JsonPrimitive(key)}, $encoded));",
+            ) { applied.complete(Unit) }
+        }
+        withTimeout(5_000) { applied.await() }
     }
 
     suspend fun accountLogin(key: String, scriptPath: String, values: Map<String, String>): String {
@@ -167,10 +188,12 @@ class JsSourceEngine(
     suspend fun accountStatus(key: String, scriptPath: String): com.hentaipark.hentai_park.miuix.model.AccountStatus {
         val manifest = ensureLoaded(key, scriptPath)
         if (manifest.account == null) return com.hentaipark.hentai_park.miuix.model.AccountStatus()
-        val res = runCatching { invoke(key, scriptPath, "account.status", emptyList()) }.getOrNull()
-        val obj = res as? JsonObject ?: return com.hentaipark.hentai_park.miuix.model.AccountStatus()
+        val res = invoke(key, scriptPath, "account.status", emptyList())
+        val obj = res as? JsonObject
+            ?: error("account.status 返回格式错误：应为对象")
         return com.hentaipark.hentai_park.miuix.model.AccountStatus(
-            loggedIn = obj["loggedIn"]?.jsonPrimitive?.booleanOrNull ?: false,
+            loggedIn = (obj["loggedIn"] as? JsonPrimitive)?.booleanOrNull
+                ?: error("account.status 返回格式错误：缺少 loggedIn 布尔值"),
             configured = obj["configured"]?.jsonPrimitive?.booleanOrNull ?: false,
             name = obj["name"]?.jsonPrimitive?.content ?: "",
         )
@@ -220,7 +243,12 @@ class JsSourceEngine(
             put("keyword", JsonPrimitive(keyword))
             put("page", JsonPrimitive(page))
             if (!cursor.isNullOrBlank()) put("cursor", JsonPrimitive(cursor))
-            if (filters != null) put("filters", filters)
+            put("filters", JsonObject(buildMap {
+                manifest.searchFilters.forEach { filter ->
+                    filter.defaultJson?.let { put(filter.key, it) }
+                }
+                filters?.let { putAll(it) }
+            }))
         }
         val value = invoke(key, scriptPath, "search", listOf(req))
         return parseWorkPage(value, key, manifest.imageHeaders, page)
@@ -299,8 +327,11 @@ class JsSourceEngine(
         val pendingCalls = ConcurrentHashMap<String, CompletableDeferred<JsonElement>>()
         val readyDeferred = CompletableDeferred<JsonObject>()
         val webView = WebView(context)
+        val declaredDomains = java.util.concurrent.atomic.AtomicReference<List<String>>(emptyList())
         val settings = webView.settings
         settings.javaScriptEnabled = true
+        settings.allowFileAccess = false
+        settings.allowContentAccess = false
         settings.domStorageEnabled = false
         settings.databaseEnabled = false
         settings.blockNetworkImage = true
@@ -308,6 +339,11 @@ class JsSourceEngine(
         settings.cacheMode = WebSettings.LOAD_NO_CACHE
 
         val bridge = object {
+            @JavascriptInterface
+            fun onDeclaredDomains(domainsJson: String) {
+                declaredDomains.set(json.parseToJsonElement(domainsJson).jsonArray.map { it.jsonPrimitive.content })
+            }
+
             @JavascriptInterface
             fun onCallResult(callId: String, payloadJson: String) {
                 val parsed = runCatching { json.parseToJsonElement(payloadJson) }
@@ -323,7 +359,11 @@ class JsSourceEngine(
                         val res: JsonElement = when (handler) {
                             "park_request", "park_chat_request" -> {
                                 val obj = payload?.jsonObject ?: buildJsonObject {}
-                                httpService.sourceRequest(key, obj)
+                                when (obj["mode"]?.jsonPrimitive?.content ?: "native") {
+                                    "browser" -> browserFetcher.request(key, obj, declaredDomains.get())
+                                    "native", "auto" -> httpService.sourceRequest(key, obj)
+                                    else -> throw TransportException("UNSUPPORTED", "Unsupported request mode", obj["url"]?.jsonPrimitive?.content)
+                                }
                             }
                             "park_crypto" -> {
                                 val obj = payload?.jsonObject
@@ -394,9 +434,29 @@ class JsSourceEngine(
                         }
                         buildJsonObject { put("__value", res) }.toString()
                     } catch (t: Throwable) {
+                        if (t is CancellationException) throw t
+                        val requestUrl = runCatching {
+                            json.parseToJsonElement(payloadJson).jsonObject["url"]?.jsonPrimitive?.content
+                        }.getOrNull()
+                        val structured = t as? TransportException
+                        val reason = when (t) {
+                            is java.net.UnknownHostException -> "DNS"
+                            is javax.net.ssl.SSLPeerUnverifiedException -> "TLS_CERTIFICATE"
+                            is javax.net.ssl.SSLException -> "TLS_HANDSHAKE"
+                            is java.net.SocketTimeoutException -> "RECEIVE_TIMEOUT"
+                            is java.net.ConnectException -> "CONNECTION"
+                            else -> "NETWORK"
+                        }
                         buildJsonObject {
                             put("__error", buildJsonObject {
                                 put("message", JsonPrimitive(t.message ?: t.toString()))
+                                put("code", JsonPrimitive(structured?.code ?: if (handler == "park_crypto") "CONFIG" else "NETWORK"))
+                                (structured?.url ?: requestUrl)?.let { put("url", JsonPrimitive(it)) }
+                                put("diagnostics", structured?.diagnostics ?: buildJsonObject {
+                                    put("transport", JsonPrimitive("native"))
+                                    requestUrl?.toHttpUrlOrNull()?.host?.let { put("host", JsonPrimitive(it)) }
+                                    put("reason", JsonPrimitive(reason))
+                                })
                             })
                         }.toString()
                     }
@@ -429,7 +489,9 @@ class JsSourceEngine(
                     try {
                         var parsed = JSON.parse(jsonStr);
                         if (parsed && parsed.__error) {
-                            w.reject(new Error(parsed.__error.message || 'native error'));
+                            var err = new Error(parsed.__error.message || 'native error');
+                            Object.assign(err, parsed.__error);
+                            w.reject(err);
                         } else {
                             w.resolve(parsed ? parsed.__value : null);
                         }
@@ -479,15 +541,32 @@ class JsSourceEngine(
                     $runtimeJs
                     $scriptCode
                     (function() {
+                        function normalizeSettings(key, values) {
+                            var defs = (Park.manifest(key) || {}).settings || [];
+                            var result = {};
+                            defs.forEach(function(def) {
+                                if (!Object.prototype.hasOwnProperty.call(values, def.key)) return;
+                                var value = values[def.key];
+                                result[def.key] = def.type === 'switch' || typeof def.default === 'boolean' ? value === 'true' :
+                                    typeof def.default === 'number' ? Number(value) : value;
+                            });
+                            return result;
+                        }
+                        window.__parkNormalizeSettings = normalizeSettings;
                         var pending = Park.__pending;
                         var sourceKey = (pending && pending.key) || ${JsonPrimitive(key)};
+                        window.__AndroidHost.onDeclaredDomains(JSON.stringify((Park.manifest(sourceKey) || {}).domains || []));
                         var savedState = $savedState;
+                        savedState = {
+                            data: savedState || {},
+                            settings: normalizeSettings(sourceKey, ${JsonObject(sourceSettings(key).mapValues { JsonPrimitive(it.value) })})
+                        };
                         Promise.resolve().then(function() {
-                            return Park.setup(sourceKey, savedState || {}, { waitForInit: false });
+                            return Park.setup(sourceKey, savedState || {}, { waitForInit: true });
                         }).then(function(manifest) {
                             window.__AndroidHost.onSetupReady(JSON.stringify(manifest || { key: sourceKey, name: sourceKey }));
                         }).catch(function(err) {
-                            window.__AndroidHost.onSetupReady(JSON.stringify({ key: sourceKey, name: sourceKey, _error: String(err) }));
+                            window.__AndroidHost.onSetupReady(JSON.stringify(Object.assign({}, Park.manifest(sourceKey), { _error: String(err) })));
                         });
                     })();
                 """.trimIndent()
@@ -498,9 +577,17 @@ class JsSourceEngine(
         val html = """<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; connect-src 'none'; img-src 'none';"></head><body></body></html>"""
         webView.loadDataWithBaseURL(originUrl, html, "text/html", "utf-8", null)
 
-        val manifestJson = withTimeout(15_000) { readyDeferred.await() }
-        val manifest = parseManifest(manifestJson, key)
-        SourceRuntime(key, webView, pendingCalls, manifest)
+        try {
+            // loadMutex remains held until init finishes, bounding initialization concurrency to one.
+            val manifestJson = withTimeout(30_000) { readyDeferred.await() }
+            // Keep the manifest available for manual login/confirmation even if init failed.
+            // Park.invoke still awaits the rejected init promise and reports its structured error.
+            val manifest = parseManifest(manifestJson, key)
+            SourceRuntime(key, webView, pendingCalls, manifest)
+        } catch (t: Throwable) {
+            webView.destroy()
+            throw t
+        }
     }
 
     private fun parseManifest(obj: JsonObject, fallbackKey: String): SourceManifest {
@@ -543,7 +630,8 @@ class JsSourceEngine(
                 key = f["key"]?.jsonPrimitive?.content ?: return@mapNotNull null,
                 name = f["label"]?.jsonPrimitive?.content ?: f["name"]?.jsonPrimitive?.content ?: "",
                 type = f["type"]?.jsonPrimitive?.content ?: "select",
-                defaultValue = f["default"]?.jsonPrimitive?.content ?: f["defaultValue"]?.jsonPrimitive?.content,
+                defaultValue = (f["default"] as? JsonPrimitive)?.content ?: (f["defaultValue"] as? JsonPrimitive)?.content,
+                defaultJson = f["default"] ?: f["defaultValue"],
                 options = opts,
             )
         } ?: emptyList()

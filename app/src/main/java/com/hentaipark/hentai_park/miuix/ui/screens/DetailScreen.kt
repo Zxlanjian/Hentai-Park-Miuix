@@ -51,6 +51,7 @@ import com.hentaipark.hentai_park.miuix.model.AuthorFavorite
 import com.hentaipark.hentai_park.miuix.model.CommentItem
 import com.hentaipark.hentai_park.miuix.model.HistoryRecord
 import com.hentaipark.hentai_park.miuix.model.WorkDetail
+import com.hentaipark.hentai_park.miuix.ui.components.ParkConfirmationAction
 import com.hentaipark.hentai_park.miuix.ui.components.ParkAdaptiveTopBar
 import com.hentaipark.hentai_park.miuix.ui.components.ParkBarIconButton
 import com.hentaipark.hentai_park.miuix.ui.components.ParkCoverImage
@@ -93,6 +94,8 @@ import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 fun DetailScreen(
     sourceKey: String,
     workId: String,
+    accountRevision: Int = 0,
+    onOpenVerify: (String, String) -> Unit,
     container: AppContainer,
     onBack: () -> Unit,
     onOpenReader: (sourceKey: String, workId: String, chapterId: String?, title: String) -> Unit,
@@ -108,7 +111,7 @@ fun DetailScreen(
     val sourceEntry = remember(sourceKey) { container.findSource(sourceKey) }
     var detail by remember { mutableStateOf<WorkDetail?>(null) }
     var loading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<Throwable?>(null) }
     var reverseChapters by remember { mutableStateOf(false) }
     var showCommentsSheet by remember { mutableStateOf(false) }
     var comments by remember { mutableStateOf<List<CommentItem>>(emptyList()) }
@@ -128,7 +131,7 @@ fun DetailScreen(
     fun loadDetail() {
         val entry = sourceEntry ?: run {
             loading = false
-            error = "找不到插件: $sourceKey"
+            error = IllegalStateException("找不到插件: $sourceKey")
             return
         }
         loading = true
@@ -140,13 +143,13 @@ fun DetailScreen(
                 detail = d
                 loading = false
             }.onFailure { err ->
-                error = err.message ?: "加载失败"
+                error = err
                 loading = false
             }
         }
     }
 
-    LaunchedEffect(sourceKey, workId) {
+    LaunchedEffect(sourceKey, workId, accountRevision) {
         loadDetail()
     }
 
@@ -221,10 +224,11 @@ fun DetailScreen(
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Text(
-                                text = "加载详情失败：$error",
+                                text = "加载详情失败：${error?.message}",
                                 style = MiuixTheme.textStyles.body2,
                                 color = MiuixTheme.colorScheme.error,
                             )
+                            ParkConfirmationAction(error, sourceKey, onOpenVerify)
                             Button(
                                 onClick = { loadDetail() },
                                 colors = ButtonDefaults.buttonColorsPrimary(),

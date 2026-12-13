@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import com.hentaipark.hentai_park.miuix.data.AppContainer
 import com.hentaipark.hentai_park.miuix.model.SourceManifest
 import com.hentaipark.hentai_park.miuix.model.WorkItem
+import com.hentaipark.hentai_park.miuix.ui.components.ParkConfirmationAction
 import com.hentaipark.hentai_park.miuix.ui.components.ParkAdaptiveTopBar
 import com.hentaipark.hentai_park.miuix.ui.components.ParkBarIconButton
 import com.hentaipark.hentai_park.miuix.ui.components.ParkTagPill
@@ -78,6 +79,8 @@ fun SearchScreen(
     initialSourceKey: String?,
     initialKeyword: String,
     filtersJson: String?,
+    accountRevision: Int = 0,
+    onOpenVerify: (String, String) -> Unit,
     container: AppContainer,
     onBack: () -> Unit,
     onOpenDetail: (String, String) -> Unit,
@@ -90,7 +93,7 @@ fun SearchScreen(
     var activeSourceKey by remember { mutableStateOf(initialSourceKey ?: settings.enabledSources.firstOrNull() ?: "nhentai") }
     var loading by remember { mutableStateOf(false) }
     var results by remember { mutableStateOf<List<WorkItem>>(emptyList()) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<Throwable?>(null) }
 
     val scrollBehavior = MiuixScrollBehavior()
     val listState = rememberLazyListState()
@@ -123,15 +126,15 @@ fun SearchScreen(
                 results = page.items
                 loading = false
             }.onFailure { err ->
-                error = err.message ?: "搜索失败"
+                error = err
                 loading = false
             }
         }
     }
 
-    LaunchedEffect(initialKeyword, initialSourceKey, filtersJson) {
-        if (initialKeyword.isNotBlank() || parsedFilters != null) {
-            executeSearch(initialKeyword)
+    LaunchedEffect(initialKeyword, initialSourceKey, filtersJson, accountRevision) {
+        if (initialKeyword.isNotBlank() || parsedFilters != null || accountRevision > 0) {
+            executeSearch(queryState.text.toString().trim())
         }
     }
 
@@ -231,8 +234,9 @@ fun SearchScreen(
                     }
                     error != null -> {
                         item(key = "err") {
+                            ParkConfirmationAction(error, activeSourceKey, onOpenVerify)
                             Text(
-                                text = "搜索失败：$error",
+                                text = "搜索失败：${error?.message}",
                                 style = MiuixTheme.textStyles.body2,
                                 color = MiuixTheme.colorScheme.error,
                                 modifier = Modifier.padding(16.dp),
@@ -292,10 +296,14 @@ fun SourceBrowseScreen(
     var items by remember { mutableStateOf<List<WorkItem>>(emptyList()) }
     var page by remember { mutableIntStateOf(1) }
     var loading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<Throwable?>(null) }
 
     val scrollBehavior = MiuixScrollBehavior()
     val backdrop = rememberParkBackdrop()
+    val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    val isScrolled by remember {
+        derivedStateOf { gridState.canScrollBackward || scrollBehavior.state.overscrollOffset < -1f }
+    }
     val glassActive = LocalGlassEnabled.current && backdrop != null
 
     fun load(feedKey: String?, targetPage: Int) {
@@ -317,14 +325,14 @@ fun SourceBrowseScreen(
                 page = targetPage
                 loading = false
             }.onFailure { err ->
-                error = err.message ?: "加载失败"
+                error = err
                 loading = false
             }
         }
     }
 
     LaunchedEffect(sourceKey, accountRevision) {
-        load(null, 1)
+        load(selectedFeedKey, 1)
     }
 
     Scaffold(
@@ -334,6 +342,7 @@ fun SourceBrowseScreen(
                 expandable = false,
                 backdrop = backdrop,
                 scrollBehavior = scrollBehavior,
+                isContentScrolled = isScrolled,
                 onBack = onBack,
                 actions = {
                     ParkBarIconButton(
@@ -364,7 +373,7 @@ fun SourceBrowseScreen(
                 .padding(top = innerPadding.calculateTopPadding() + 4.dp),
         ) {
             val accDef = manifest?.account
-            if (accDef != null) {
+            if (accDef != null && accountStatus?.loggedIn != true) {
                 val st = accountStatus
                 Card(
                     modifier = Modifier
@@ -422,6 +431,10 @@ fun SourceBrowseScreen(
                 }
             }
 
+            if (error != null && items.isNotEmpty()) {
+                Text(error?.message.orEmpty(), color = MiuixTheme.colorScheme.error)
+                ParkConfirmationAction(error, sourceKey) { key, url -> onOpenWebLogin(key, url, false) }
+            }
             when {
                 loading && items.isEmpty() -> {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -434,7 +447,8 @@ fun SourceBrowseScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Text("加载失败：$error", color = MiuixTheme.colorScheme.error)
+                            Text("加载失败：${error?.message}", color = MiuixTheme.colorScheme.error)
+                            ParkConfirmationAction(error, sourceKey) { key, url -> onOpenWebLogin(key, url, false) }
                             Button(
                                 onClick = { load(selectedFeedKey, 1) },
                                 colors = ButtonDefaults.buttonColorsPrimary(),
@@ -447,6 +461,7 @@ fun SourceBrowseScreen(
                 else -> {
                     LazyVerticalGrid(
                         columns = GridCells.Adaptive(112.dp),
+                        state = gridState,
                         modifier = Modifier
                             .fillMaxSize()
                             .scrollEndHaptic()
@@ -768,6 +783,10 @@ fun RankingsScreen(
 
     val scrollBehavior = MiuixScrollBehavior()
     val backdrop = rememberParkBackdrop()
+    val listState = rememberLazyListState()
+    val isScrolled by remember {
+        derivedStateOf { listState.canScrollBackward || scrollBehavior.state.overscrollOffset < -1f }
+    }
 
     LaunchedEffect(selectedKey) {
         val entry = container.findSource(selectedKey) ?: return@LaunchedEffect
@@ -819,6 +838,7 @@ fun RankingsScreen(
                 expandable = false,
                 backdrop = backdrop,
                 scrollBehavior = scrollBehavior,
+                isContentScrolled = isScrolled,
                 onBack = onBack,
             )
         },
@@ -853,6 +873,7 @@ fun RankingsScreen(
                     Text("排行加载失败：$error", color = MiuixTheme.colorScheme.error)
                 }
                 else -> LazyColumn(
+                    state = listState,
                     modifier = Modifier
                         .fillMaxSize()
                         .scrollEndHaptic()

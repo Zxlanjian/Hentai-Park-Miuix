@@ -55,6 +55,9 @@ import com.hentaipark.hentai_park.miuix.ui.components.WorkCoverTile
 import com.hentaipark.hentai_park.miuix.ui.theme.LocalGlassEnabled
 import com.hentaipark.hentai_park.miuix.ui.theme.rememberParkBackdrop
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.joinAll
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
@@ -78,12 +81,14 @@ import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 private data class ShelfState(
     val loading: Boolean = false,
     val items: List<WorkItem> = emptyList(),
-    val error: String? = null,
+    val error: Throwable? = null,
 )
 
 @Composable
 fun HomeScreen(
     container: AppContainer,
+    accountRevision: Int = 0,
+    onOpenVerify: (String, String) -> Unit,
     shellBottomPadding: PaddingValues,
     onOpenSearch: () -> Unit,
     onOpenRankings: () -> Unit,
@@ -111,6 +116,7 @@ fun HomeScreen(
     var selectedDomainKey by remember { mutableStateOf<String?>(null) } // null = 全部
     val expandedDomains = remember { mutableStateMapOf<String, Boolean>() }
     val shelfStates = remember { mutableStateMapOf<String, ShelfState>() }
+    val shelfJobs = remember { mutableMapOf<String, Job>() }
 
     // 与原版 ContentDimension.includes + ContentMedia.includes 保持完全一致
     // 关键修复：Pixiv(category="other") 属于 dimension=null, media="other"，无论选二次元/三次元/全部都应保留
@@ -156,24 +162,28 @@ fun HomeScreen(
         }
     }
 
-    fun loadShelf(entry: InstalledPluginRecord, force: Boolean = false) {
-        if (settings.dataSavingMode != "off") return
+    fun loadShelf(entry: InstalledPluginRecord, force: Boolean = false): Job? {
+        if (settings.dataSavingMode != "off") return null
         val current = shelfStates[entry.key]
-        if (!force && (current?.loading == true || current?.items?.isNotEmpty() == true)) return
+        if (!force && (current?.loading == true || current?.items?.isNotEmpty() == true)) return null
+        shelfJobs[entry.key]?.cancel()
         shelfStates[entry.key] = ShelfState(loading = true)
-        scope.launch {
+        val job = scope.launch {
             runCatching {
                 container.jsEngine.loadFeed(entry.key, entry.file.ifBlank { "${entry.key}.js" }, null, 1)
             }.onSuccess { page ->
                 shelfStates[entry.key] = ShelfState(loading = false, items = page.items.take(12))
             }.onFailure { err ->
-                shelfStates[entry.key] = ShelfState(loading = false, error = err.message ?: "加载失败")
+                if (err is CancellationException) throw err
+                shelfStates[entry.key] = ShelfState(loading = false, error = err)
             }
         }
+        shelfJobs[entry.key] = job
+        return job
     }
 
-    LaunchedEffect(displayedPlugins, settings.dataSavingMode) {
-        displayedPlugins.forEach { loadShelf(it) }
+    LaunchedEffect(displayedPlugins, settings.dataSavingMode, accountRevision) {
+        displayedPlugins.forEach { loadShelf(it, force = accountRevision > 0) }
     }
 
     val domains = listOf("all" to "全部", "twoD" to "二次元", "threeD" to "三次元")
@@ -226,8 +236,11 @@ fun HomeScreen(
                 onRefresh = {
                     isRefreshing = true
                     scope.launch {
-                        displayedPlugins.forEach { loadShelf(it, force = true) }
-                        isRefreshing = false
+                        try {
+                            displayedPlugins.mapNotNull { loadShelf(it, force = true) }.joinAll()
+                        } finally {
+                            isRefreshing = false
+                        }
                     }
                 },
                 contentPadding = combinedPadding,
@@ -551,7 +564,11 @@ fun HomeScreen(
                                                     .fillMaxWidth()
                                                     .padding(horizontal = 12.dp),
                                                 insideMargin = PaddingValues(14.dp),
-                                                onClick = { loadShelf(src, force = true) },
+                                                onClick = {
+                                                    val url = (st.error as? com.hentaipark.hentai_park.miuix.model.SourceCallException)?.confirmationUrl
+                                                    if (url != null) onOpenVerify(src.key, url)
+                                                    else loadShelf(src, force = true)
+                                                },
                                             ) {
                                                 Row(
                                                     verticalAlignment = Alignment.CenterVertically,
@@ -563,7 +580,8 @@ fun HomeScreen(
                                                         modifier = Modifier.size(18.dp),
                                                     )
                                                     Text(
-                                                        text = "加载失败（${st.error}）· 点击重试",
+                                                        text = "加载失败（${st.error?.message}）· " +
+                                                            if ((st.error as? com.hentaipark.hentai_park.miuix.model.SourceCallException)?.confirmationUrl != null) "去确认" else "点击重试",
                                                         style = MiuixTheme.textStyles.footnote1,
                                                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                                         maxLines = 2,

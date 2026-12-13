@@ -1177,6 +1177,17 @@ fun SourceSettingsScreen(
         }
     }
 
+    fun savePluginSetting(key: String, value: String) {
+        scope.launch {
+            runCatching {
+                container.updateSettings { s ->
+                    val values = s.sourceSettings[sourceKey].orEmpty() + (key to value)
+                    s.copy(sourceSettings = s.sourceSettings + (sourceKey to values))
+                }
+            }.onFailure { statusText = it.message ?: "插件设置保存失败" }
+        }
+    }
+
     Scaffold(
         topBar = {
             ParkAdaptiveTopBar(
@@ -1265,15 +1276,7 @@ fun SourceSettingsScreen(
                                         title = def.label.ifBlank { def.key },
                                         checked = curVal == "true",
                                         onCheckedChange = { c ->
-                                            scope.launch {
-                                                container.updateSettings { s ->
-                                                    val all = s.sourceSettings.toMutableMap()
-                                                    val sub = (all[sourceKey] ?: emptyMap()).toMutableMap()
-                                                    sub[def.key] = c.toString()
-                                                    all[sourceKey] = sub
-                                                    s.copy(sourceSettings = all)
-                                                }
-                                            }
+                                            savePluginSetting(def.key, c.toString())
                                         },
                                     )
                                     "select" -> {
@@ -1285,20 +1288,25 @@ fun SourceSettingsScreen(
                                                 items = labels,
                                                 selectedIndex = vals.indexOf(curVal).coerceAtLeast(0),
                                                 onSelectedIndexChange = { idx ->
-                                                    scope.launch {
-                                                        container.updateSettings { s ->
-                                                            val all = s.sourceSettings.toMutableMap()
-                                                            val sub = (all[sourceKey] ?: emptyMap()).toMutableMap()
-                                                            sub[def.key] = vals[idx]
-                                                            all[sourceKey] = sub
-                                                            s.copy(sourceSettings = all)
-                                                        }
-                                                    }
+                                                    savePluginSetting(def.key, vals[idx])
                                                 },
                                             )
                                         }
                                     }
-                                    else -> ArrowPreference(title = def.label.ifBlank { def.key }, summary = curVal, onClick = {})
+                                    else -> androidx.compose.runtime.key(sourceKey, def.key, curVal) {
+                                        val input = rememberTextFieldState(curVal)
+                                        Column(modifier = Modifier.padding(12.dp)) {
+                                            TextField(
+                                                state = input,
+                                                label = def.label.ifBlank { def.key },
+                                                useLabelAsPlaceholder = true,
+                                            )
+                                            TextButton(
+                                                text = "保存",
+                                                onClick = { savePluginSetting(def.key, input.text.toString()) },
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

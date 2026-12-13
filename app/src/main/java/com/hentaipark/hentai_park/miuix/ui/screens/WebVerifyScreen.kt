@@ -1,6 +1,7 @@
 package com.hentaipark.hentai_park.miuix.ui.screens
 
 import android.annotation.SuppressLint
+import android.graphics.Bitmap
 import android.os.Message
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
@@ -41,6 +42,7 @@ import com.hentaipark.hentai_park.miuix.ui.components.ParkAdaptiveTopBar
 import com.hentaipark.hentai_park.miuix.ui.components.ParkBarIconButton
 import com.hentaipark.hentai_park.miuix.ui.theme.LocalGlassEnabled
 import com.hentaipark.hentai_park.miuix.ui.theme.rememberParkBackdrop
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -48,7 +50,6 @@ import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import okhttp3.Cookie
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.LinearProgressIndicator
@@ -82,6 +83,7 @@ fun WebVerifyScreen(
     var navGeneration by remember { mutableIntStateOf(0) }
     var checking by remember { mutableStateOf(false) }
     var completed by remember { mutableStateOf(false) }
+    var browserReady by remember { mutableStateOf(false) }
     var statusMsg by remember { mutableStateOf(if (isLoginMode) "请在页面中登录；看到账号或主页后将自动识别，也可点「完成」" else "完成站点验证后请点击右上角「完成」") }
     var isErrorBanner by remember { mutableStateOf(false) }
 
@@ -105,9 +107,9 @@ fun WebVerifyScreen(
 
     suspend fun attemptCheck(manual: Boolean) {
         if (!isLoginMode && !manual) return
-        if (checking || completed) return
+        if (checking || completed || !browserReady) return
         val wv = webViewRef ?: return
-        if (popupWebView != null && !manual) return
+        if (popupWebView != null) return
         checking = true
         val gen = navGeneration
         try {
@@ -116,88 +118,45 @@ fun WebVerifyScreen(
             }
             val declaredDomains = manifest?.domains.orEmpty()
             val account = manifest?.account
+            check(!isLoginMode || account != null) { "源站未声明账号登录能力" }
             val activeUrl = currentUrl
 
-            // Auto-polling waits until we've landed back on a declared source domain (not OAuth/login.pixiv) and page finished loading
-            if (!manual) {
-                if (isLoading || pageProgress < 1f) return
-                if (declaredDomains.isNotEmpty() && !allowedSourceHost(activeUrl, declaredDomains)) return
+            // OAuth pages never supply source credentials, even for a manual check.
+            val sourceDomains = declaredDomains.ifEmpty {
+                listOfNotNull((account?.cookieUrl ?: targetUrl).toHttpUrlOrNull()?.host)
             }
-
+            if (isLoading || pageProgress < 1f || !allowedSourceHost(activeUrl, sourceDomains)) {
+                if (manual) {
+                    isErrorBanner = true
+                    statusMsg = "请先完成授权并返回源站，等待页面加载完成后重试"
+                }
+                return
+            }
             val cookieUrl = account?.cookieUrl?.takeIf { it.isNotBlank() } ?: activeUrl
+            check(allowedSourceHost(cookieUrl, sourceDomains)) { "登录 Cookie 地址不属于源站域名" }
             val cm = CookieManager.getInstance()
             cm.flush()
-
-            // Query CookieManager across cookieUrl, activeUrl, targetUrl, and all declared domains (both apex & www)
-            val urlsToCheck = buildList {
-                add(cookieUrl)
-                add(activeUrl)
-                add(targetUrl)
-                declaredDomains.forEach { dom ->
-                    val clean = dom.trim().removePrefix(".")
-                    if (clean.isNotEmpty()) {
-                        add("https://$clean/")
-                        add("https://www.$clean/")
-                    }
-                }
-            }.distinct()
-
+            val urlsToCheck = listOf(cookieUrl, activeUrl, targetUrl)
+                .filter { allowedSourceHost(it, sourceDomains) }.distinct()
             val values = mutableMapOf<String, String>()
             for (u in urlsToCheck) {
-                val raw = cm.getCookie(u) ?: continue
-                val httpU = u.toHttpUrlOrNull()
-                val parsedList = mutableListOf<Cookie>()
-                raw.split(";").forEach { part ->
-                    val idx = part.indexOf('=')
-                    if (idx > 0) {
-                        val k = part.substring(0, idx).trim()
-                        val v = part.substring(idx + 1).trim()
-                        if (k.isNotEmpty()) {
-                            values[k] = v
-                            if (httpU != null) {
-                                parsedList.add(
-                                    Cookie.Builder()
-                                        .name(k)
-                                        .value(v)
-                                        .domain(httpU.host)
-                                        .path("/")
-                                        .expiresAt(System.currentTimeMillis() + 365L * 86400_000L)
-                                        .build(),
-                                )
-                            }
-                        }
-                    }
-                }
-                if (httpU != null && parsedList.isNotEmpty()) {
-                    container.httpService.cookieJar.saveCookies(sourceKey, httpU, parsedList)
-                }
-            }
-
-            // Also mirror cookies explicitly onto cookieUrl's root domain (e.g., pixiv.net for www.pixiv.net)
-            val targetCookieUrl = cookieUrl.toHttpUrlOrNull()
-            if (targetCookieUrl != null && values.isNotEmpty()) {
-                val apex = targetCookieUrl.host.split(".").let { pts ->
-                    if (pts.size >= 2) "${pts[pts.size - 2]}.${pts[pts.size - 1]}" else targetCookieUrl.host
-                }
-                val merged = values.entries.map { (k, v) ->
-                    Cookie.Builder()
-                        .name(k)
-                        .value(v)
-                        .domain(apex)
-                        .path("/")
-                        .expiresAt(System.currentTimeMillis() + 365L * 86400_000L)
-                        .build()
-                }
-                container.httpService.cookieJar.saveCookies(sourceKey, targetCookieUrl, merged)
+                val httpUrl = u.toHttpUrlOrNull() ?: continue
+                val imported = container.httpService.cookieJar.importBrowserCookies(sourceKey, httpUrl, cm.getCookie(u))
+                // Only the declared credential URL feeds account.login. Other domains
+                // are synchronized to their own scopes, not merged into these values.
+                if (u == cookieUrl) values.putAll(imported)
             }
 
             // Read declared localStorageKeys if any
             val lsKeys = account?.localStorageKeys.orEmpty()
             if (lsKeys.isNotEmpty()) {
                 val lsMap = suspendCancellableCoroutine<Map<String, String>> { cont ->
-                    val keysJson = lsKeys.joinToString(",") { "\"$it\"" }
+                    val keysJson = lsKeys.joinToString(",") { JsonPrimitive(it).toString() }
+                    val origin = cookieUrl.toHttpUrlOrNull()!!.let {
+                        JsonPrimitive("${it.scheme}://${it.host}:${it.port}").toString()
+                    }
                     wv.evaluateJavascript(
-                        "(function(){var ks=[$keysJson],out={};ks.forEach(function(k){try{var v=localStorage.getItem(k);if(v)out[k]=v;}catch(_){}});return JSON.stringify(out);})();",
+                        "(function(){var out={};if(new URL(location.href).origin!==new URL($origin).origin)return JSON.stringify(out);var ks=[$keysJson];ks.forEach(function(k){try{var v=localStorage.getItem(k);if(v)out[k]=v;}catch(_){}});return JSON.stringify(out);})();",
                     ) { raw ->
                         val map = runCatching {
                             val unquoted = Json.decodeFromString(String.serializer(), raw ?: "\"{}\"")
@@ -212,10 +171,11 @@ fun WebVerifyScreen(
                 values.putAll(lsMap)
             }
 
-            if (gen != navGeneration && !manual) return
+            if (gen != navGeneration || isLoading || popupWebView != null) return
 
             if (!isLoginMode) {
                 wv.settings.userAgentString?.takeIf { it.isNotBlank() }?.let { container.httpService.userAgent = it }
+                container.jsEngine.invalidateRuntime(sourceKey)
                 completed = true
                 onDone(true)
                 return
@@ -245,18 +205,21 @@ fun WebVerifyScreen(
                     isErrorBanner = false
                     statusMsg = "正在校验账号登录状态…"
                 }
+                container.jsEngine.invalidateRuntime(entry.key)
                 container.jsEngine.accountLogin(entry.key, entry.file.ifBlank { "${entry.key}.js" }, values)
                 val st = container.jsEngine.accountStatus(entry.key, entry.file.ifBlank { "${entry.key}.js" })
                 if (!st.loggedIn) {
                     error("尚未识别到登录，请确认网页已显示个人账号后再点完成")
                 }
             }
+            if (gen != navGeneration || isLoading || popupWebView != null) return
             completed = true
             onDone(true)
         } catch (t: Throwable) {
-            if (manual) {
+            if (t is CancellationException) throw t
+            if (gen == navGeneration && !isLoading) {
                 isErrorBanner = true
-                statusMsg = t.message ?: "登录校验失败，请检查代理或网络"
+                statusMsg = "登录校验失败：${t.message ?: t.javaClass.simpleName}"
             }
         } finally {
             checking = false
@@ -384,6 +347,13 @@ fun WebVerifyScreen(
                             }
 
                             webViewClient = object : WebViewClient() {
+                                override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                    navGeneration++
+                                    isLoading = true
+                                    pageProgress = 0f
+                                    if (!url.isNullOrBlank()) currentUrl = url
+                                }
+
                                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                                     if (request?.isForMainFrame == true) {
                                         navGeneration++
@@ -400,7 +370,36 @@ fun WebVerifyScreen(
                                     scope.launch { attemptCheck(manual = false) }
                                 }
                             }
-                            loadUrl(targetUrl)
+                            // Await CookieManager callbacks before the first request.
+                            val browser = this
+                            scope.launch {
+                                try {
+                                    val manifest = entry?.let {
+                                        container.jsEngine.ensureLoaded(it.key, it.file.ifBlank { "${it.key}.js" })
+                                    }
+                                    val domains = manifest?.domains.orEmpty().ifEmpty {
+                                        listOfNotNull((manifest?.account?.cookieUrl ?: targetUrl).toHttpUrlOrNull()?.host)
+                                    }
+                                    val cookies = container.httpService.cookieJar.browserCookies(sourceKey)
+                                    for (cookie in cookies) {
+                                        val origin = "https://${cookie.domain}${cookie.path}"
+                                        if (!allowedSourceHost(origin, domains)) continue
+                                        val accepted = suspendCancellableCoroutine<Boolean> { cont ->
+                                            cm.setCookie(origin, cookie.toString()) { ok ->
+                                                if (cont.isActive) cont.resume(ok)
+                                            }
+                                        }
+                                        check(accepted) { "浏览器拒绝恢复源站 Cookie" }
+                                    }
+                                    cm.flush()
+                                    browserReady = true
+                                    browser.loadUrl(targetUrl)
+                                } catch (t: Throwable) {
+                                    if (t is CancellationException) throw t
+                                    isErrorBanner = true
+                                    statusMsg = "恢复登录会话失败：${t.message ?: t.javaClass.simpleName}"
+                                }
+                            }
                         }
                     },
                 )

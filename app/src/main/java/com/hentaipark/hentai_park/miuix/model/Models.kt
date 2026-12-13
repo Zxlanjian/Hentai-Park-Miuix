@@ -76,12 +76,20 @@ data class OptionChoice(
     val label: String,
 )
 
+class SourceCallException(val code: String, message: String, val url: String? = null) :
+    IllegalStateException("[$code] $message") {
+    val confirmationUrl: String?
+        get() = url?.takeIf { code == "CONFIRM_REQUIRED" &&
+            (it.startsWith("https://", true) || it.startsWith("http://", true)) }
+}
+
 @Serializable
 data class FilterDef(
     val key: String,
     val name: String,
     val type: String = "select",
     val defaultValue: String? = null,
+    val defaultJson: JsonElement? = null,
     val options: List<OptionChoice> = emptyList(),
 )
 

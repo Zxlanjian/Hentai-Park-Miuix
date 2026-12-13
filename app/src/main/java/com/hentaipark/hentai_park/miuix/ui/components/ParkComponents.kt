@@ -417,3 +417,18 @@ fun WorkListCard(
         }
     }
 }
+
+@Composable
+fun ParkConfirmationAction(
+    error: Throwable?,
+    sourceKey: String,
+    onOpenVerify: (String, String) -> Unit,
+) {
+    val url = (error as? com.hentaipark.hentai_park.miuix.model.SourceCallException)?.confirmationUrl
+    if (url != null) {
+        top.yukonga.miuix.kmp.basic.TextButton(
+            text = "去确认",
+            onClick = { onOpenVerify(sourceKey, url) },
+        )
+    }
+}

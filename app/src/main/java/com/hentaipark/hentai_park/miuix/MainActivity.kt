@@ -178,6 +178,8 @@ private fun ParkRoot(container: AppContainer) {
             entry<Route.Shell>(swipeDismiss = NavSwipeDirection.None) {
                 ParkAppShell(
                     container = container,
+                    accountRevision = accountRevision,
+                    onOpenVerify = { sk, url -> pushUnique(Route.WebVerify(sk, url, false)) },
                     onOpenDetail = { sourceKey, workId ->
                         pushUnique(Route.Detail(sourceKey, workId))
                     },
@@ -201,6 +203,8 @@ private fun ParkRoot(container: AppContainer) {
                     sourceKey = route.sourceKey,
                     workId = route.workId,
                     container = container,
+                    accountRevision = accountRevision,
+                    onOpenVerify = { sk, url -> pushUnique(Route.WebVerify(sk, url, false)) },
                     onBack = { pop() },
                     onOpenReader = { sk, wid, chId, t ->
                         pushUnique(Route.Reader(sk, wid, chId, t))
@@ -243,6 +247,8 @@ private fun ParkRoot(container: AppContainer) {
                     initialKeyword = route.initialKeyword,
                     filtersJson = route.filtersJson,
                     container = container,
+                    accountRevision = accountRevision,
+                    onOpenVerify = { sk, url -> pushUnique(Route.WebVerify(sk, url, false)) },
                     onBack = { pop() },
                     onOpenDetail = { sk, wid -> pushUnique(Route.Detail(sk, wid)) },
                 )
@@ -343,6 +349,8 @@ private fun ParkRoot(container: AppContainer) {
 @Composable
 private fun ParkAppShell(
     container: AppContainer,
+    accountRevision: Int,
+    onOpenVerify: (String, String) -> Unit,
     onOpenDetail: (String, String) -> Unit,
     onOpenSearch: (String?, String, String?) -> Unit,
     onOpenRankings: () -> Unit,
@@ -443,6 +451,8 @@ private fun ParkAppShell(
                     }
                     Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                         MainPagerContent(
+                            accountRevision = accountRevision,
+                            onOpenVerify = onOpenVerify,
                             pagerState = pagerState,
                             shellBottomPadding = PaddingValues(0.dp),
                             container = container,
@@ -503,6 +513,8 @@ private fun ParkAppShell(
                             .background(MiuixTheme.colorScheme.surface),
                     ) {
                         MainPagerContent(
+                            accountRevision = accountRevision,
+                            onOpenVerify = onOpenVerify,
                             pagerState = pagerState,
                             shellBottomPadding = innerPadding,
                             container = container,
@@ -530,6 +542,8 @@ private fun MainPagerContent(
     pagerState: androidx.compose.foundation.pager.PagerState,
     shellBottomPadding: PaddingValues,
     container: AppContainer,
+    accountRevision: Int,
+    onOpenVerify: (String, String) -> Unit,
     onOpenDetail: (String, String) -> Unit,
     onOpenSearch: (String?, String, String?) -> Unit,
     onOpenRankings: () -> Unit,
@@ -550,6 +564,8 @@ private fun MainPagerContent(
     ) { page ->
         when (MainTab.entries[page]) {
             MainTab.DISCOVER -> HomeScreen(
+                accountRevision = accountRevision,
+                onOpenVerify = onOpenVerify,
                 container = container,
                 shellBottomPadding = shellBottomPadding,
                 onOpenSearch = { onOpenSearch(null, "", null) },
