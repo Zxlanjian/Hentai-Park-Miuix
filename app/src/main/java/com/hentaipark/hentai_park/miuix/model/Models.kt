@@ -579,6 +579,7 @@ data class AppSettingsData(
     val disabledOfficialSources: List<String> = emptyList(),
     val autoSourceUpdates: Boolean = true,
     val autoAppUpdates: Boolean = true,
+    val lastNotifiedAppVersion: String = "",
     val lastSourceUpdate: Long = 0L,
     val autoBackupHours: Int = 24, // 0, 12, 24, 72, 168
     val autoBackupKeep: Int = 3,   // 1, 2, 3, 5, 10

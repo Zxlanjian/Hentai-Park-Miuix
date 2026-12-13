@@ -1,7 +1,9 @@
 package com.hentaipark.hentai_park.miuix
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -31,6 +33,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -38,11 +41,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.navigationevent.NavigationEventInfo
 import androidx.navigationevent.compose.NavigationBackHandler
 import androidx.navigationevent.compose.rememberNavigationEventState
 import com.hentaipark.hentai_park.miuix.data.AppContainer
+import com.hentaipark.hentai_park.miuix.data.AppUpdateInfo
+import com.hentaipark.hentai_park.miuix.ui.components.AppUpdateDialog
 import com.hentaipark.hentai_park.miuix.ui.navigation.MainTab
 import com.hentaipark.hentai_park.miuix.ui.navigation.Route
 import com.hentaipark.hentai_park.miuix.ui.screens.BackupScreen
@@ -134,6 +140,40 @@ class MainActivity : ComponentActivity() {
             }
 
             ParkMiuixTheme(settings = settings) {
+                val context = LocalContext.current
+                var appUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+                LaunchedEffect(settings.onboarded, settings.autoAppUpdates) {
+                    if (settings.onboarded && settings.autoAppUpdates) {
+                        val info = runCatching {
+                            container.appUpdateChecker.check(BuildConfig.VERSION_NAME)
+                        }.getOrNull()
+                        if (info != null && info.version != settings.lastNotifiedAppVersion) {
+                            appUpdate = info
+                        }
+                    }
+                }
+                AppUpdateDialog(
+                    info = appUpdate,
+                    onDismiss = {
+                        appUpdate?.let { info ->
+                            scope.launch {
+                                container.updateSettings { it.copy(lastNotifiedAppVersion = info.version) }
+                            }
+                        }
+                        appUpdate = null
+                    },
+                    onOpen = { url ->
+                        appUpdate?.let { info ->
+                            scope.launch {
+                                container.updateSettings { it.copy(lastNotifiedAppVersion = info.version) }
+                            }
+                        }
+                        appUpdate = null
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        }
+                    },
+                )
                 if (!settings.adultConfirmed || !settings.onboarded) {
                     OnboardingScreen(
                         onComplete = { dim ->

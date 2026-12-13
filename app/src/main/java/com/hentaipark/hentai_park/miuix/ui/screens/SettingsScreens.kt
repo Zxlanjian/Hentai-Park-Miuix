@@ -1,5 +1,7 @@
 package com.hentaipark.hentai_park.miuix.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,14 +42,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hentaipark.hentai_park.miuix.BuildConfig
 import com.hentaipark.hentai_park.miuix.data.AppContainer
+import com.hentaipark.hentai_park.miuix.data.AppUpdateInfo
 import com.hentaipark.hentai_park.miuix.model.AccentPreset
 import com.hentaipark.hentai_park.miuix.model.BlockPresetState
 import com.hentaipark.hentai_park.miuix.model.SourceCategory
+import com.hentaipark.hentai_park.miuix.ui.components.AppUpdateDialog
 import com.hentaipark.hentai_park.miuix.ui.components.ParkAdaptiveTopBar
 import com.hentaipark.hentai_park.miuix.ui.components.ParkTagPill
 import com.hentaipark.hentai_park.miuix.ui.theme.LocalGlassEnabled
@@ -350,6 +355,10 @@ fun SettingsDetailScreen(
     var showHomeCategoriesDialog by remember { mutableStateOf(false) }
     var checkingSources by remember { mutableStateOf(false) }
     var updateMessage by remember { mutableStateOf<String?>(null) }
+    var checkingAppUpdate by remember { mutableStateOf(false) }
+    var appUpdateMessage by remember { mutableStateOf<String?>(null) }
+    var appUpdateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
+    val settingsContext = LocalContext.current
 
     val sectionTitle = when (section) {
         "appearance" -> "外观"
@@ -991,6 +1000,32 @@ fun SettingsDetailScreen(
                                         scope.launch { container.updateSettings { it.copy(autoAppUpdates = checked) } }
                                     },
                                 )
+                                ArrowPreference(
+                                    title = if (checkingAppUpdate) "正在检查软件更新…" else "立即检查软件更新",
+                                    summary = appUpdateMessage
+                                        ?: "从 GitHub Releases 获取最新版本信息，发现新版本后跳转下载",
+                                    onClick = {
+                                        if (checkingAppUpdate) return@ArrowPreference
+                                        checkingAppUpdate = true
+                                        appUpdateMessage = null
+                                        scope.launch {
+                                            runCatching {
+                                                container.appUpdateChecker.check(BuildConfig.VERSION_NAME)
+                                            }.onSuccess { info ->
+                                                checkingAppUpdate = false
+                                                if (info != null) {
+                                                    appUpdateInfo = info
+                                                    appUpdateMessage = "发现新版本 v${info.version}"
+                                                } else {
+                                                    appUpdateMessage = "当前已是最新版本 v${BuildConfig.VERSION_NAME}"
+                                                }
+                                            }.onFailure { err ->
+                                                checkingAppUpdate = false
+                                                appUpdateMessage = "检查失败：${err.message}"
+                                            }
+                                        }
+                                    },
+                                )
                                 SwitchPreference(
                                     title = "启动时检查插件更新",
                                     checked = settings.autoSourceUpdates,
@@ -1127,6 +1162,17 @@ fun SettingsDetailScreen(
             }
         }
     }
+
+    AppUpdateDialog(
+        info = appUpdateInfo,
+        onDismiss = { appUpdateInfo = null },
+        onOpen = { url ->
+            appUpdateInfo = null
+            runCatching {
+                settingsContext.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            }
+        },
+    )
 }
 
 @Composable
