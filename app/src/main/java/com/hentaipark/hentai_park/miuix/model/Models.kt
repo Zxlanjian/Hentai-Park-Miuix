@@ -112,6 +112,7 @@ data class SourceCapabilities(
     val liveChat: Boolean = false,
     val gameResources: Boolean = false,
     val resolveGameResource: Boolean = false,
+    val reverseSearch: Boolean = false,
 )
 
 @Serializable
@@ -605,6 +606,8 @@ data class AppSettingsData(
     val persistentLogging: Boolean = false,
     val logRedacted: Boolean = true,
     val searchHistory: List<String> = emptyList(),
+    // 图片反搜历史：filesDir/reverse_history 下的文件名，新的在前
+    val reverseHistory: List<String> = emptyList(),
     val sourceSettings: Map<String, Map<String, String>> = emptyMap(),
 )
 

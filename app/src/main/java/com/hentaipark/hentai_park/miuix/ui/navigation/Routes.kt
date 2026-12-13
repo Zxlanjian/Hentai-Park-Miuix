@@ -101,6 +101,22 @@ sealed interface Route : NavKey {
 
     @Serializable
     data class TavernChat(val characterId: String, val title: String = "") : Route
+
+    data class ReverseSearch(val unused: Unit = Unit) : Route
+
+    data class AuthorWorks(
+        val sourceKey: String,
+        val author: String,
+        val keyword: String = "",
+        val filtersJson: String? = null,
+    ) : Route
+
+    data class Playlist(
+        val sourceKey: String,
+        val ids: List<String>,
+        val startIndex: Int = 0,
+        val title: String = "",
+    ) : Route
 }
 
 enum class MainTab(val title: String) {

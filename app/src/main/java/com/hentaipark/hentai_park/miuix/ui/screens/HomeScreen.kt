@@ -96,6 +96,7 @@ fun HomeScreen(
     onOpenHistory: () -> Unit,
     onOpenSource: (String) -> Unit,
     onOpenDetail: (String, String) -> Unit,
+    onOpenReverseSearch: () -> Unit,
 ) {
     val settings by container.settings.collectAsState()
     val allPlugins by container.plugins.collectAsState()
@@ -278,6 +279,36 @@ fun HomeScreen(
                                 )
                                 Text(
                                     text = "聚合搜索全部站点、标签、作者或直链 ID…",
+                                    style = MiuixTheme.textStyles.body2,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+
+                    item(key = "reverse_search_entry") {
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp)
+                                .padding(bottom = 10.dp),
+                            insideMargin = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                            onClick = onOpenReverseSearch,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    painter = rememberSymbolPainter(MiuixIcons.Symbol.Search),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp),
+                                    tint = MiuixTheme.colorScheme.primary,
+                                )
+                                Text(
+                                    text = "图片反搜：用图片找出处",
                                     style = MiuixTheme.textStyles.body2,
                                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                     maxLines = 1,

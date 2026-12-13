@@ -104,6 +104,12 @@ fun DetailScreen(
     onOpenVideo: (sourceKey: String, workId: String, title: String) -> Unit = { _, _, _ -> },
     onOpenNovel: (sourceKey: String, workId: String, chapterId: String?, title: String) -> Unit = { _, _, _, _ -> },
     onOpenVoice: (sourceKey: String, workId: String, title: String) -> Unit = { _, _, _ -> },
+    onOpenAuthorWorks: (
+        sourceKey: String,
+        author: String,
+        keyword: String,
+        filtersJson: String?,
+    ) -> Unit = { _, _, _, _ -> },
 
     onOpenSource: (String) -> Unit,
     onOpenSearch: (sourceKey: String, keyword: String, filtersJson: String?) -> Unit,
@@ -639,8 +645,9 @@ fun DetailScreen(
                                                 ParkTagPill(
                                                     text = authorName,
                                                     onClick = {
-                                                        onOpenSearch(
+                                                        onOpenAuthorWorks(
                                                             sourceKey,
+                                                            authorName,
                                                             d.authorSearch?.keyword?.ifBlank { authorName } ?: authorName,
                                                             d.authorSearch?.filters?.toString(),
                                                         )

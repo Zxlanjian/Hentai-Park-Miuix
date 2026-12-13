@@ -62,6 +62,9 @@ import com.hentaipark.hentai_park.miuix.ui.screens.HomeScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.LogsScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.OnboardingScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.RankingsScreen
+import com.hentaipark.hentai_park.miuix.ui.screens.AuthorWorksScreen
+import com.hentaipark.hentai_park.miuix.ui.screens.PlaylistPlayerScreen
+import com.hentaipark.hentai_park.miuix.ui.screens.ReverseSearchScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.NovelReaderScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.ReaderScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.VideoPlayerScreen
@@ -251,6 +254,7 @@ private fun ParkRoot(container: AppContainer) {
                     onOpenStorage = { pushUnique(Route.Storage) },
                     onOpenBackup = { pushUnique(Route.Backup) },
                     onOpenTavern = { pushUnique(Route.Tavern) },
+                    onOpenReverseSearch = { pushUnique(Route.ReverseSearch()) },
                 )
             }
 
@@ -273,6 +277,9 @@ private fun ParkRoot(container: AppContainer) {
                     onOpenVideo = { sk, wid, t -> pushUnique(Route.Video(sk, wid, t)) },
                     onOpenNovel = { sk, wid, ch, t -> pushUnique(Route.Novel(sk, wid, ch, t)) },
                     onOpenVoice = { sk, wid, t -> pushUnique(Route.Voice(sk, wid, t)) },
+                    onOpenAuthorWorks = { sk, author, keyword, filters ->
+                        pushUnique(Route.AuthorWorks(sk, author, keyword, filters))
+                    },
                 )
             }
 
@@ -387,6 +394,38 @@ private fun ParkRoot(container: AppContainer) {
                 DictionaryScreen(container = container, onBack = { pop() })
             }
 
+            entry<Route.ReverseSearch>(swipeDismiss = NavSwipeDirection.LeftToRight) {
+                ReverseSearchScreen(container = container, onBack = { pop() })
+            }
+
+            entry<Route.AuthorWorks>(swipeDismiss = NavSwipeDirection.LeftToRight) { route ->
+                AuthorWorksScreen(
+                    sourceKey = route.sourceKey,
+                    author = route.author,
+                    keyword = route.keyword,
+                    filtersJson = route.filtersJson,
+                    container = container,
+                    onBack = { pop() },
+                    onOpenDetail = { sk, wid -> pushUnique(Route.Detail(sk, wid)) },
+                    onOpenPlaylist = { ids, start, title ->
+                        pushUnique(Route.Playlist(route.sourceKey, ids, start, title))
+                    },
+                    onOpenVerify = { sk, url -> pushUnique(Route.WebVerify(sk, url, false)) },
+                )
+            }
+
+            entry<Route.Playlist>(swipeDismiss = NavSwipeDirection.LeftToRight) { route ->
+                PlaylistPlayerScreen(
+                    sourceKey = route.sourceKey,
+                    ids = route.ids,
+                    startIndex = route.startIndex,
+                    title = route.title,
+                    container = container,
+                    onBack = { pop() },
+                    onOpenVerify = { sk, url -> pushUnique(Route.WebVerify(sk, url, false)) },
+                )
+            }
+
             entry<Route.Tavern>(swipeDismiss = NavSwipeDirection.LeftToRight) {
                 TavernScreen(
                     container = container,
@@ -471,6 +510,7 @@ private fun ParkAppShell(
     onOpenStorage: () -> Unit,
     onOpenBackup: () -> Unit,
     onOpenTavern: () -> Unit,
+    onOpenReverseSearch: () -> Unit,
 ) {
     val settings by container.settings.collectAsState()
     val tabs = remember { MainTab.entries.toList() }
@@ -577,6 +617,7 @@ private fun ParkAppShell(
                             onOpenStorage = onOpenStorage,
                             onOpenBackup = onOpenBackup,
                             onOpenTavern = onOpenTavern,
+                            onOpenReverseSearch = onOpenReverseSearch,
                         )
                     }
                 }
@@ -640,6 +681,7 @@ private fun ParkAppShell(
                             onOpenStorage = onOpenStorage,
                             onOpenBackup = onOpenBackup,
                             onOpenTavern = onOpenTavern,
+                            onOpenReverseSearch = onOpenReverseSearch,
                         )
                     }
                 }
@@ -667,6 +709,7 @@ private fun MainPagerContent(
     onOpenStorage: () -> Unit,
     onOpenBackup: () -> Unit,
     onOpenTavern: () -> Unit,
+    onOpenReverseSearch: () -> Unit,
 ) {
     HorizontalPager(
         state = pagerState,
@@ -686,6 +729,7 @@ private fun MainPagerContent(
                 onOpenHistory = onOpenHistory,
                 onOpenSource = onOpenSource,
                 onOpenDetail = onOpenDetail,
+                onOpenReverseSearch = onOpenReverseSearch,
             )
             MainTab.SHELF -> ShelfScreen(
                 container = container,

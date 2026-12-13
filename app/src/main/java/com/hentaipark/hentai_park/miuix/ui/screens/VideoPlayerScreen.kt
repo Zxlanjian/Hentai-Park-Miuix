@@ -69,6 +69,8 @@ fun VideoPlayerScreen(
     container: AppContainer,
     onBack: () -> Unit,
     onOpenVerify: (String, String) -> Unit,
+    onEnded: (() -> Unit)? = null,
+    trailingLabel: String? = null,
 ) {
     val context = LocalContext.current
     val settings by container.settings.collectAsState()
@@ -201,6 +203,18 @@ fun VideoPlayerScreen(
                         page = (pos / 1000).toInt(),
                     ),
                 )
+            }
+        }
+    }
+
+    // 播放结束回调（连播用）：轮询播放器状态，结束后触发一次
+    LaunchedEffect(player, sources) {
+        if (onEnded == null || sources.isEmpty()) return@LaunchedEffect
+        while (true) {
+            kotlinx.coroutines.delay(500)
+            if (player.playbackState == Player.STATE_ENDED) {
+                onEnded?.invoke()
+                break
             }
         }
     }
@@ -379,6 +393,15 @@ fun VideoPlayerScreen(
                         onDismiss = { showChat = false },
                     )
                 }
+            }
+
+            if (trailingLabel != null) {
+                Text(
+                    text = "连播：$trailingLabel，播放结束后自动切换下一部",
+                    style = MiuixTheme.textStyles.footnote2,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
             }
 
             Text(

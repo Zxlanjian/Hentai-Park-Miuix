@@ -428,6 +428,24 @@ class JsSourceEngine(
         return parseWorkPage(value, key, manifest.imageHeaders, page)
     }
 
+    /** 以图搜出处：图片以 base64 交给插件，返回匹配数组或 {matches:[...]}。 */
+    suspend fun reverseSearch(
+        key: String,
+        scriptPath: String,
+        base64: String,
+        mimeType: String,
+    ): JsonElement = invoke(
+        key,
+        scriptPath,
+        "reverseSearch",
+        listOf(
+            buildJsonObject {
+                put("base64", JsonPrimitive(base64))
+                put("mimeType", JsonPrimitive(mimeType))
+            },
+        ),
+    ) ?: JsonNull
+
     suspend fun gameResources(key: String, scriptPath: String, workId: String): JsonArray =
         invoke(key, scriptPath, "gameResources", listOf(JsonPrimitive(workId))) as? JsonArray ?: JsonArray(emptyList())
 
@@ -1011,6 +1029,7 @@ class JsSourceEngine(
             liveChat = capsObj?.get("liveChat")?.jsonPrimitive?.booleanOrNull ?: false,
             gameResources = capsObj?.get("gameResources")?.jsonPrimitive?.booleanOrNull ?: false,
             resolveGameResource = capsObj?.get("resolveGameResource")?.jsonPrimitive?.booleanOrNull ?: false,
+            reverseSearch = capsObj?.get("reverseSearch")?.jsonPrimitive?.booleanOrNull ?: false,
         )
 
         return SourceManifest(

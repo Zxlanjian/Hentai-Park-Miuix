@@ -3,6 +3,7 @@ package com.hentaipark.hentai_park.miuix.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -55,6 +56,7 @@ import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -153,6 +155,15 @@ fun SearchScreen(
 
     fun executeSearch(keyword: String) {
         suggestions = emptyList()
+        if (keyword.isNotBlank()) {
+            scope.launch {
+                container.updateSettings { current ->
+                    val next = (current.searchHistory.filterNot { it.equals(keyword, ignoreCase = true) } + keyword)
+                        .takeLast(60)
+                    current.copy(searchHistory = next)
+                }
+            }
+        }
         scope.launch {
             if (aggregate) runAggregate(keyword) else runSingle(keyword, 1, append = false)
         }
@@ -248,6 +259,56 @@ fun SearchScreen(
                                     queryState.edit { replace(0, length, word) }
                                     executeSearch(word)
                                 })
+                            }
+                        }
+                    }
+                }
+
+                if (queryState.text.toString().isBlank() && settings.searchHistory.isNotEmpty()) {
+                    item(key = "history_words") {
+                        val words = remember(settings.searchHistory) {
+                            settings.searchHistory
+                                .groupingBy { it }
+                                .eachCount()
+                                .entries
+                                .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenByDescending { it.key })
+                                .take(16)
+                        }
+                        Column {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "最近搜索",
+                                    style = MiuixTheme.textStyles.footnote1,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(
+                                    text = "清空",
+                                    onClick = {
+                                        scope.launch {
+                                            container.updateSettings { it.copy(searchHistory = emptyList()) }
+                                        }
+                                    },
+                                )
+                            }
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                items(words, key = { "his_${it.key}" }) { entry ->
+                                    ParkTagPill(
+                                        text = if (entry.value > 1) "${entry.key} (${entry.value})" else entry.key,
+                                        onClick = {
+                                            queryState.edit { replace(0, length, entry.key) }
+                                            executeSearch(entry.key)
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
