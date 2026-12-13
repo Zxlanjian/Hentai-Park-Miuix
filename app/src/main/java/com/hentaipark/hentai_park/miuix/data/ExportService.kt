@@ -24,6 +24,28 @@ class ExportService(@Suppress("unused") private val context: Context) {
         return files.size
     }
 
+    /**
+     * 按 [pagesPerFile] 把图片分成多卷 PDF，[createOutput] 按文件名创建输出流。
+     * 返回实际写出的卷文件名列表。
+     */
+    fun exportPdfSplit(
+        files: List<File>,
+        pagesPerFile: Int,
+        baseName: String,
+        createOutput: (String) -> OutputStream,
+    ): List<String> {
+        require(files.isNotEmpty()) { "没有可导出的图片" }
+        val size = pagesPerFile.coerceAtLeast(1)
+        val total = (files.size + size - 1) / size
+        val written = mutableListOf<String>()
+        files.chunked(size).forEachIndexed { index, chunk ->
+            val name = if (total == 1) "$baseName.pdf" else "$baseName-${index + 1}of$total.pdf"
+            createOutput(name).use { out -> exportPdf(chunk, out) }
+            written += name
+        }
+        return written
+    }
+
     fun exportPdf(files: List<File>, output: OutputStream): Int {
         require(files.isNotEmpty()) { "没有可导出的图片" }
         val document = PdfDocument()

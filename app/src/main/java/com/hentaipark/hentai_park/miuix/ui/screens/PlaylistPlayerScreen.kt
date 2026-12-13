@@ -44,6 +44,17 @@ fun PlaylistPlayerScreen(
     var index by remember(sourceKey, ids) { mutableIntStateOf(startIndex.coerceIn(0, ids.size - 1)) }
     val currentId = ids.getOrNull(index)
 
+    // 记录连播进度（按 源|作者 归档），下次进入作者页可从上次位置继续
+    LaunchedEffect(index) {
+        if (ids.size > 1) {
+            runCatching {
+                container.updateSettings { current ->
+                    current.copy(playlistProgress = current.playlistProgress + ("$sourceKey|$title" to index))
+                }
+            }
+        }
+    }
+
     if (currentId == null) {
         LaunchedEffect(Unit) { onBack() }
         return

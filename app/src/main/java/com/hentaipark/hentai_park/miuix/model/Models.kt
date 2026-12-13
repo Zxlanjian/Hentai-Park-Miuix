@@ -549,6 +549,7 @@ data class AppSettingsData(
     val downloadWifiOnly: Boolean = false,
     val autoDownloadNew: Boolean = false,
     val deleteAfterRead: Boolean = false,
+    val pdfPagesPerFile: Int = 0,
     val downloadSiteConcurrency: Int = 3,
     val downloadTaskConcurrency: Int = 1,
     val downloadConcurrency: Int = 3,
@@ -608,6 +609,12 @@ data class AppSettingsData(
     val searchHistory: List<String> = emptyList(),
     // 图片反搜历史：filesDir/reverse_history 下的文件名，新的在前
     val reverseHistory: List<String> = emptyList(),
+
+    /** 作者连播进度：键为 `sourceKey|作者`，值为上次播放到的作品序号。 */
+    val playlistProgress: Map<String, Int> = emptyMap(),
+
+    /** 用户通过 SAF 选定的导出目录（下载目录自定义），为空时只用内部目录。 */
+    val downloadDirectory: String? = null,
     val sourceSettings: Map<String, Map<String, String>> = emptyMap(),
 )
 

@@ -46,6 +46,7 @@ import com.hentaipark.hentai_park.miuix.data.AppContainer
 import com.hentaipark.hentai_park.miuix.model.DownloadStatus
 import com.hentaipark.hentai_park.miuix.model.DownloadTaskItem
 import androidx.compose.ui.platform.LocalContext
+import androidx.documentfile.provider.DocumentFile
 import com.hentaipark.hentai_park.miuix.ui.components.ParkAdaptiveTopBar
 import com.hentaipark.hentai_park.miuix.ui.components.ParkCoverImage
 import com.hentaipark.hentai_park.miuix.ui.components.ParkTagPill
@@ -79,6 +80,7 @@ fun DownloadsScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var exportTask by remember { mutableStateOf<DownloadTaskItem?>(null) }
+    var pendingPdfTask by remember { mutableStateOf<DownloadTaskItem?>(null) }
 
     fun runExport(uri: android.net.Uri?, asPdf: Boolean) {
         val task = exportTask
@@ -107,6 +109,31 @@ fun DownloadsScreen(
     val pdfLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/pdf"),
     ) { uri -> runExport(uri, asPdf = true) }
+
+    val pdfTreeLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        val task = pendingPdfTask
+        pendingPdfTask = null
+        if (uri == null || task == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            runCatching {
+                val files = container.localChapterFiles(task.sourceKey, task.workId, task.chapterId)
+                    ?: error("本地图片缺失")
+                val dir = DocumentFile.fromTreeUri(context, uri) ?: error("无法访问所选目录")
+                val base = "${task.title}_${task.chapterTitle ?: "chapter"}"
+                    .replace(Regex("""[/\\:*?"<>|]"""), "_")
+                container.exportService.exportPdfSplit(
+                    files = files,
+                    pagesPerFile = settings.pdfPagesPerFile,
+                    baseName = base,
+                ) { name ->
+                    val doc = dir.createFile("application/pdf", name) ?: error("无法创建 $name")
+                    context.contentResolver.openOutputStream(doc.uri) ?: error("无法写入 $name")
+                }
+            }
+        }
+    }
 
     var filterStatus by remember { mutableStateOf("ALL") }
     val scrollBehavior = MiuixScrollBehavior()
@@ -292,10 +319,15 @@ fun DownloadsScreen(
                                         },
                                     )
                                     TextButton(
-                                        text = "PDF",
+                                        text = if (settings.pdfPagesPerFile > 0) "PDF 分卷" else "PDF",
                                         onClick = {
-                                            exportTask = task
-                                            pdfLauncher.launch("${task.title}_${task.chapterTitle ?: "chapter"}.pdf")
+                                            if (settings.pdfPagesPerFile > 0) {
+                                                pendingPdfTask = task
+                                                pdfTreeLauncher.launch(null)
+                                            } else {
+                                                exportTask = task
+                                                pdfLauncher.launch("${task.title}_${task.chapterTitle ?: "chapter"}.pdf")
+                                            }
                                         },
                                     )
                                 }

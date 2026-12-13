@@ -42,6 +42,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,6 +62,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import top.yukonga.miuix.kmp.basic.Button
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
@@ -85,6 +87,7 @@ fun AuthorWorksScreen(
     val scrollBehavior = MiuixScrollBehavior()
     val backdrop = rememberParkBackdrop()
     val entry = remember(sourceKey) { container.findSource(sourceKey) }
+    val settings by container.settings.collectAsState()
 
     var works by remember(sourceKey, author) { mutableStateOf<List<WorkItem>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
@@ -196,6 +199,9 @@ fun AuthorWorksScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         item(key = "header") {
+                            val progressKey = "$sourceKey|$author"
+                            val resumeIndex = (settings.playlistProgress[progressKey] ?: 0)
+                                .coerceIn(0, (works.size - 1).coerceAtLeast(0))
                             Card(
                                 modifier = Modifier.fillMaxWidth(),
                                 insideMargin = PaddingValues(14.dp),
@@ -212,15 +218,34 @@ fun AuthorWorksScreen(
                                             color = MiuixTheme.colorScheme.onSurface,
                                         )
                                         Text(
-                                            text = "连播会按顺序播放全部作品，播放结束后自动切换下一部",
+                                            text = if (resumeIndex > 0) {
+                                                "上次连播到第 ${resumeIndex + 1}/${works.size} 部"
+                                            } else {
+                                                "连播会按顺序播放全部作品，播放结束后自动切换下一部"
+                                            },
                                             style = MiuixTheme.textStyles.footnote1,
                                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                         )
                                     }
-                                    Button(
-                                        onClick = { onOpenPlaylist(works.map { it.id }, 0, author) },
-                                    ) {
-                                        Text("连播全部")
+                                    Column(horizontalAlignment = Alignment.End) {
+                                        Button(
+                                            onClick = {
+                                                onOpenPlaylist(works.map { it.id }, resumeIndex, author)
+                                            },
+                                        ) {
+                                            Text(if (resumeIndex > 0) "继续连播" else "连播全部")
+                                        }
+                                        if (resumeIndex > 0) {
+                                            Spacer(Modifier.height(4.dp))
+                                            Button(
+                                                onClick = {
+                                                    onOpenPlaylist(works.map { it.id }, 0, author)
+                                                },
+                                                colors = ButtonDefaults.buttonColors(),
+                                            ) {
+                                                Text("从头播放")
+                                            }
+                                        }
                                     }
                                 }
                             }
