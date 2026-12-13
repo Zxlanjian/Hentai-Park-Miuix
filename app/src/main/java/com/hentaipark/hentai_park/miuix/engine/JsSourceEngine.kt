@@ -90,6 +90,9 @@ class JsSourceEngine(
         }
     }
 
+    /** 已加载插件的清单；未加载时返回 null（用于同步读取能力标记）。 */
+    fun cachedManifest(key: String): SourceManifest? = runtimes[key]?.manifest
+
     suspend fun ensureLoaded(key: String, scriptPath: String): SourceManifest {
         runtimes[key]?.let { return it.manifest }
         return loadMutex.withLock {
@@ -305,9 +308,18 @@ class JsSourceEngine(
         }
     }
 
-    suspend fun videos(key: String, scriptPath: String, id: String): List<VideoSourceItem> {
+    suspend fun videos(
+        key: String,
+        scriptPath: String,
+        id: String,
+        episodeId: String? = null,
+    ): List<VideoSourceItem> {
         val manifest = ensureLoaded(key, scriptPath)
-        val value = invoke(key, scriptPath, "videos", listOf(JsonPrimitive(id)))
+        val args = buildList {
+            add(JsonPrimitive(id))
+            if (!episodeId.isNullOrBlank()) add(JsonPrimitive(episodeId))
+        }
+        val value = invoke(key, scriptPath, "videos", args)
         val arr = (value as? JsonArray) ?: ((value as? JsonObject)?.get("sources") as? JsonArray) ?: JsonArray(emptyList())
         return arr.mapNotNull { elem ->
             val obj = elem as? JsonObject ?: return@mapNotNull null
@@ -321,6 +333,21 @@ class JsSourceEngine(
                 preferred = obj["preferred"]?.jsonPrimitive?.booleanOrNull ?: false,
             )
         }
+    }
+
+    suspend fun liveChat(key: String, scriptPath: String, roomId: String): JsonObject {
+        ensureLoaded(key, scriptPath)
+        return invoke(key, scriptPath, "liveChat", listOf(JsonPrimitive(roomId))).jsonObject
+    }
+
+    suspend fun liveChatEvent(
+        key: String,
+        scriptPath: String,
+        state: JsonObject,
+        event: JsonObject,
+    ): JsonObject {
+        ensureLoaded(key, scriptPath)
+        return invoke(key, scriptPath, "liveChatEvent", listOf(state, event)).jsonObject
     }
 
     suspend fun webVideo(key: String, scriptPath: String, workId: String): List<VideoSourceItem> {
@@ -953,6 +980,7 @@ class JsSourceEngine(
             random = capsObj?.get("random")?.jsonPrimitive?.booleanOrNull ?: false,
             interaction = capsObj?.get("interaction")?.jsonPrimitive?.booleanOrNull ?: false,
             subscription = capsObj?.get("subscription")?.jsonPrimitive?.booleanOrNull ?: false,
+            liveChat = capsObj?.get("liveChat")?.jsonPrimitive?.booleanOrNull ?: false,
         )
 
         return SourceManifest(

@@ -44,10 +44,12 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import com.hentaipark.hentai_park.miuix.data.AppContainer
+import com.hentaipark.hentai_park.miuix.model.ChapterItem
 import com.hentaipark.hentai_park.miuix.model.HistoryRecord
 import com.hentaipark.hentai_park.miuix.model.VideoSourceItem
 import com.hentaipark.hentai_park.miuix.ui.components.ParkAdaptiveTopBar
 import com.hentaipark.hentai_park.miuix.ui.components.ParkConfirmationAction
+import com.hentaipark.hentai_park.miuix.ui.components.LiveChatDialog
 import com.hentaipark.hentai_park.miuix.ui.components.ParkTagPill
 import com.hentaipark.hentai_park.miuix.ui.theme.rememberParkBackdrop
 import kotlinx.coroutines.launch
@@ -82,6 +84,13 @@ fun VideoPlayerScreen(
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<Throwable?>(null) }
     var workTitle by remember { mutableStateOf(title) }
+    var chapters by remember { mutableStateOf<List<ChapterItem>>(emptyList()) }
+    var playingChapterId by remember { mutableStateOf<String?>(null) }
+    var showChat by remember { mutableStateOf(false) }
+    var liveChatAvailable by remember { mutableStateOf(false) }
+    var recording by remember { mutableStateOf(false) }
+    var recordStatus by remember { mutableStateOf<String?>(null) }
+    val recordJob = remember { androidx.compose.runtime.mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
     val player = remember {
         ExoPlayer.Builder(context).build().apply {
@@ -94,7 +103,7 @@ fun VideoPlayerScreen(
         historyDoc.records.firstOrNull { it.sourceKey == sourceKey && it.id == workId }?.page?.toLong() ?: 0L
     }
 
-    LaunchedEffect(sourceKey, workId) {
+    LaunchedEffect(sourceKey, workId, playingChapterId) {
         val src = entry ?: run {
             loading = false
             error = IllegalStateException("找不到插件: $sourceKey")
@@ -106,6 +115,7 @@ fun VideoPlayerScreen(
             val detail = runCatching { container.jsEngine.detail(src.key, src.file, workId) }.getOrNull()
             if (detail != null) {
                 workTitle = detail.title
+                chapters = detail.chapters.filter { it.id.isNotBlank() }
                 container.recordHistory(
                     HistoryRecord(
                         sourceKey = detail.sourceKey,
@@ -116,8 +126,9 @@ fun VideoPlayerScreen(
                     ),
                 )
             }
-            var list = container.jsEngine.videos(src.key, src.file, workId)
-            if (list.isEmpty()) {
+            var list = container.jsEngine.videos(src.key, src.file, workId, playingChapterId)
+            liveChatAvailable = container.jsEngine.cachedManifest(src.key)?.capabilities?.liveChat == true
+            if (list.isEmpty() && playingChapterId == null) {
                 list = container.jsEngine.webVideo(src.key, src.file, workId)
             }
             list
@@ -126,7 +137,9 @@ fun VideoPlayerScreen(
             selected = list.indexOfFirst { it.preferred }.takeIf { it >= 0 } ?: 0
             loading = false
             if (list.isEmpty()) {
-                error = IllegalStateException("站点未返回可播放的视频地址")
+                error = IllegalStateException(
+                    if (playingChapterId != null) "该选集没有可播放的线路" else "站点未返回可播放的视频地址",
+                )
             }
         }.onFailure { err ->
             error = err
@@ -148,7 +161,7 @@ fun VideoPlayerScreen(
             .createMediaSource(MediaItem.fromUri(item.url))
         player.setMediaSource(mediaSource)
         player.prepare()
-        if (resumeFrom > 0) player.seekTo(resumeFrom * 1000)
+        if (playingChapterId == null && resumeFrom > 0) player.seekTo(resumeFrom * 1000)
         player.play()
     }
 
@@ -164,6 +177,7 @@ fun VideoPlayerScreen(
         }
         player.addListener(listener)
         onDispose {
+            recordJob.value?.cancel()
             player.removeListener(listener)
             player.release()
         }
@@ -181,7 +195,9 @@ fun VideoPlayerScreen(
                         sourceKey = sourceKey,
                         id = workId,
                         title = workTitle,
-                        chapterTitle = "播放至 ${pos / 1000} 秒",
+                        chapterId = playingChapterId,
+                        chapterTitle = chapters.firstOrNull { it.id == playingChapterId }?.title
+                            ?: "播放至 ${pos / 1000} 秒",
                         page = (pos / 1000).toInt(),
                     ),
                 )
@@ -261,6 +277,107 @@ fun VideoPlayerScreen(
                             },
                         )
                     }
+                }
+            }
+
+            if (chapters.size > 1) {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(chapters, key = { it.id }) { chapter ->
+                        ParkTagPill(
+                            text = chapter.title,
+                            selected = playingChapterId == chapter.id,
+                            onClick = {
+                                if (playingChapterId != chapter.id) {
+                                    playingChapterId = chapter.id
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+
+            if (liveChatAvailable) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                ) {
+                    ParkTagPill(
+                        text = "直播弹幕",
+                        selected = showChat,
+                        onClick = { showChat = true },
+                    )
+                }
+            }
+
+            val playable = sources.getOrNull(selected)
+            if (playable != null && playable.url.contains(".m3u8", ignoreCase = true)) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ParkTagPill(
+                        text = if (recording) "停止录制" else "录制直播",
+                        selected = recording,
+                        onClick = {
+                            if (recording) {
+                                recordJob.value?.cancel()
+                                recording = false
+                                recordStatus = "已停止录制"
+                            } else {
+                                recording = true
+                                recordStatus = "录制中…"
+                                val file = java.io.File(
+                                    container.downloadsDir,
+                                    "${sourceKey}_${workId}_live_${System.currentTimeMillis()}.ts",
+                                )
+                                recordJob.value = scope.launch {
+                                    runCatching {
+                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                            com.hentaipark.hentai_park.miuix.data.LiveRecorder.record(
+                                                url = playable.url,
+                                                headers = playable.headers,
+                                                target = file,
+                                            ) { segments, bytes ->
+                                                recordStatus = "录制中：$segments 片 / ${bytes / 1024 / 1024} MB"
+                                            }
+                                        }
+                                    }.onSuccess { done ->
+                                        recordStatus = "已保存 ${done.segments} 片（${done.bytes / 1024 / 1024} MB）到 ${done.file.name}"
+                                    }.onFailure { err ->
+                                        if (err is kotlinx.coroutines.CancellationException) {
+                                            recordStatus = "已停止录制"
+                                        } else {
+                                            recordStatus = "录制失败：${err.message}"
+                                        }
+                                    }
+                                    recording = false
+                                }
+                            }
+                        },
+                    )
+                    if (recordStatus != null) {
+                        Text(
+                            text = recordStatus.orEmpty(),
+                            style = MiuixTheme.textStyles.footnote2,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        )
+                    }
+                }
+            }
+
+            if (showChat) {
+                val src = entry
+                if (src != null) {
+                    LiveChatDialog(
+                        container = container,
+                        sourceKey = sourceKey,
+                        scriptPath = src.file,
+                        roomId = workId,
+                        onDismiss = { showChat = false },
+                    )
                 }
             }
 

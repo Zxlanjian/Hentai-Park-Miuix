@@ -109,6 +109,7 @@ data class SourceCapabilities(
     val random: Boolean = false,
     val interaction: Boolean = false,
     val subscription: Boolean = false,
+    val liveChat: Boolean = false,
 )
 
 @Serializable
