@@ -93,6 +93,8 @@ class AppContainer(private val context: Context) {
     val updateService by lazy { SubscriptionUpdateService(context, this) }
     val appUpdateChecker by lazy { AppUpdateChecker() }
 
+    val translationService by lazy { TranslationService() }
+
     private val settingsStore = JsonStore(
         File(dataDir, "settings.json"),
         { AppSettingsData() },

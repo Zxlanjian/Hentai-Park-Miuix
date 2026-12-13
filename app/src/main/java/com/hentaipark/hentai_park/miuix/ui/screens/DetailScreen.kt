@@ -35,6 +35,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -120,6 +121,9 @@ fun DetailScreen(
     var showCommentsSheet by remember { mutableStateOf(false) }
     var comments by remember { mutableStateOf<List<CommentItem>>(emptyList()) }
     var commentsLoading by remember { mutableStateOf(false) }
+    var commentsPage by remember { mutableIntStateOf(1) }
+    var commentsHasMore by remember { mutableStateOf(false) }
+    var commentsLoadingMore by remember { mutableStateOf(false) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
 
     val scrollBehavior = MiuixScrollBehavior()
@@ -155,6 +159,34 @@ fun DetailScreen(
 
     LaunchedEffect(sourceKey, workId, accountRevision) {
         loadDetail()
+    }
+
+    fun loadComments(page: Int, append: Boolean) {
+        val entry = sourceEntry ?: return
+        val work = detail ?: return
+        if (append) {
+            commentsLoadingMore = true
+        } else {
+            commentsLoading = true
+        }
+        scope.launch {
+            runCatching {
+                container.jsEngine.comments(work.sourceKey, entry.file, work.id, page)
+            }.onSuccess { page_ ->
+                comments = if (append) comments + page_ else page_
+                commentsPage = page
+                commentsHasMore = page_.isNotEmpty()
+            }.onFailure { err ->
+                if (append) {
+                    statusBanner = "加载更多评论失败：${err.message}"
+                    commentsHasMore = false
+                } else {
+                    comments = emptyList()
+                }
+            }
+            commentsLoading = false
+            commentsLoadingMore = false
+        }
     }
 
     val isFavorited = remember(libraryDoc.works, sourceKey, workId) {
@@ -489,18 +521,9 @@ fun DetailScreen(
                                     IconButton(
                                         onClick = {
                                             showCommentsSheet = true
-                                            val entry = sourceEntry ?: return@IconButton
-                                            commentsLoading = true
-                                            scope.launch {
-                                                runCatching {
-                                                    container.jsEngine.comments(d.sourceKey, entry.file, d.id, 1)
-                                                }.onSuccess {
-                                                    comments = it
-                                                    commentsLoading = false
-                                                }.onFailure {
-                                                    commentsLoading = false
-                                                }
-                                            }
+                                            commentsPage = 1
+                                            commentsHasMore = false
+                                            loadComments(1, append = false)
                                         },
                                     ) {
                                         Icon(
@@ -790,6 +813,26 @@ fun DetailScreen(
                                 text = c.content,
                                 style = MiuixTheme.textStyles.body2,
                             )
+                        }
+                    }
+                }
+
+                if (commentsHasMore) {
+                    item(key = "comments_more") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (commentsLoadingMore) {
+                                InfiniteProgressIndicator()
+                            } else {
+                                TextButton(
+                                    text = "加载更多评论",
+                                    onClick = { loadComments(commentsPage + 1, append = true) },
+                                )
+                            }
                         }
                     }
                 }

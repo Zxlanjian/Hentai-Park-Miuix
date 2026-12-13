@@ -20,7 +20,11 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import android.widget.Toast
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -30,6 +34,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -37,9 +42,14 @@ import com.hentaipark.hentai_park.miuix.data.AppContainer
 import com.hentaipark.hentai_park.miuix.model.ChapterItem
 import com.hentaipark.hentai_park.miuix.model.HistoryRecord
 import com.hentaipark.hentai_park.miuix.ui.components.ParkAdaptiveTopBar
+import com.hentaipark.hentai_park.miuix.ui.components.ParkBarIconButton
 import com.hentaipark.hentai_park.miuix.ui.components.ParkConfirmationAction
+import com.hentaipark.hentai_park.miuix.ui.components.ParkTagPill
 import com.hentaipark.hentai_park.miuix.ui.theme.rememberParkBackdrop
 import kotlinx.coroutines.launch
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.VolumeOff
+import top.yukonga.miuix.kmp.icon.symbol.VolumeUp
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
@@ -68,16 +78,98 @@ fun NovelReaderScreen(
     val backdrop = rememberParkBackdrop()
     val entry = remember(sourceKey) { container.findSource(sourceKey) }
 
+    val context = LocalContext.current
+    var tts by remember { mutableStateOf<TextToSpeech?>(null) }
+    var ttsReady by remember { mutableStateOf(false) }
+    var speaking by remember { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        var engine: TextToSpeech? = null
+        engine = TextToSpeech(context) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                engine?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) = Unit
+
+                    override fun onDone(utteranceId: String?) {
+                        speaking = false
+                    }
+
+                    override fun onError(utteranceId: String?) {
+                        speaking = false
+                    }
+                })
+                ttsReady = true
+            }
+        }
+        tts = engine
+        onDispose {
+            ttsReady = false
+            speaking = false
+            runCatching { engine?.stop() }
+            runCatching { engine?.shutdown() }
+            tts = null
+        }
+    }
+
     val listState = rememberLazyListState()
     val scrollState = rememberScrollState()
 
     var chapters by remember { mutableStateOf<List<ChapterItem>>(emptyList()) }
     var currentIndex by remember { mutableStateOf(0) }
     var paragraphs by remember { mutableStateOf<List<String>>(emptyList()) }
+    var translatedParagraphs by remember { mutableStateOf<List<String>?>(null) }
+    var translating by remember { mutableStateOf(false) }
+    var translationError by remember { mutableStateOf<String?>(null) }
     var chapterTitle by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<Throwable?>(null) }
     var workTitle by remember { mutableStateOf(title) }
+
+    fun speakOrStop() {
+        val engine = tts ?: return
+        if (!ttsReady) {
+            Toast.makeText(context, "语音引擎尚未就绪，请稍后再试", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (speaking) {
+            runCatching { engine.stop() }
+            speaking = false
+            return
+        }
+        val text = paragraphs.joinToString("\n").trim()
+        if (text.isEmpty()) {
+            Toast.makeText(context, "当前章节没有可朗读的正文", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val lang = runCatching { engine.setLanguage(java.util.Locale.SIMPLIFIED_CHINESE) }.getOrDefault(-1)
+        if (lang == TextToSpeech.LANG_MISSING_DATA || lang == TextToSpeech.LANG_NOT_SUPPORTED) {
+            Toast.makeText(context, "系统缺少中文语音包，请在系统设置中安装", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val sentences = text
+            .split(Regex("(?<=[。！？!?；;\\n])"))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        if (sentences.isEmpty()) return
+        var queued = true
+        sentences.forEachIndexed { idx, sentence ->
+            val result = runCatching {
+                engine.speak(
+                    sentence,
+                    if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD,
+                    null,
+                    "novel-$idx",
+                )
+            }.getOrDefault(TextToSpeech.ERROR)
+            if (result != TextToSpeech.SUCCESS) queued = false
+        }
+        if (queued) {
+            speaking = true
+        } else {
+            Toast.makeText(context, "朗读启动失败", Toast.LENGTH_SHORT).show()
+        }
+    }
+
 
     // 目录加载
     LaunchedEffect(sourceKey, workId) {
@@ -114,6 +206,8 @@ fun NovelReaderScreen(
     LaunchedEffect(chapters, currentIndex) {
         val chapter = chapters.getOrNull(currentIndex) ?: return@LaunchedEffect
         val src = entry ?: return@LaunchedEffect
+        runCatching { tts?.stop() }
+        speaking = false
         loading = true
         error = null
         runCatching {
@@ -121,6 +215,9 @@ fun NovelReaderScreen(
         }.onSuccess { (t, blocks) ->
             chapterTitle = t.ifBlank { chapter.title }
             paragraphs = blocks
+            translatedParagraphs = null
+            translationError = null
+            translating = false
             loading = false
             container.recordHistory(
                 HistoryRecord(
@@ -144,6 +241,18 @@ fun NovelReaderScreen(
         }
     }
 
+    fun translateChapter() {
+        if (translating || paragraphs.isEmpty()) return
+        translating = true
+        translationError = null
+        scope.launch {
+            runCatching { container.translationService.translate(paragraphs) }
+                .onSuccess { translatedParagraphs = it }
+                .onFailure { translationError = it.message ?: it.toString() }
+            translating = false
+        }
+    }
+
     Scaffold(
         topBar = {
             ParkAdaptiveTopBar(
@@ -152,6 +261,15 @@ fun NovelReaderScreen(
                 backdrop = backdrop,
                 scrollBehavior = scrollBehavior,
                 onBack = onBack,
+                actions = {
+                    if (paragraphs.isNotEmpty()) {
+                        ParkBarIconButton(
+                            symbol = if (speaking) MiuixIcons.Symbol.VolumeOff else MiuixIcons.Symbol.VolumeUp,
+                            contentDescription = if (speaking) "停止朗读" else "朗读正文",
+                            onClick = { speakOrStop() },
+                        )
+                    }
+                },
             )
         },
         contentWindowInsets = WindowInsets.systemBars
@@ -233,7 +351,36 @@ fun NovelReaderScreen(
                         modifier = Modifier.padding(top = 4.dp, bottom = 4.dp),
                     )
                 }
-                paragraphs.forEach { para ->
+                if (paragraphs.isNotEmpty()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        ParkTagPill(
+                            text = when {
+                                translating -> "翻译中…"
+                                translatedParagraphs != null -> "显示原文"
+                                else -> "翻译为中文"
+                            },
+                            selected = translatedParagraphs != null,
+                            onClick = {
+                                when {
+                                    translating -> Unit
+                                    translatedParagraphs != null -> translatedParagraphs = null
+                                    else -> translateChapter()
+                                }
+                            },
+                        )
+                        translationError?.let { message ->
+                            Text(
+                                text = "翻译失败：$message",
+                                style = MiuixTheme.textStyles.footnote2,
+                                color = MiuixTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                }
+                (translatedParagraphs ?: paragraphs).forEach { para ->
                     Text(
                         text = para.trim(),
                         style = MiuixTheme.textStyles.body1.copy(
