@@ -68,6 +68,8 @@ import com.hentaipark.hentai_park.miuix.ui.screens.VideoPlayerScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.SearchScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.SettingsDetailScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.DictionaryScreen
+import com.hentaipark.hentai_park.miuix.ui.screens.TavernChatScreen
+import com.hentaipark.hentai_park.miuix.ui.screens.TavernScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.SettingsScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.ShelfScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.SitesScreen
@@ -247,6 +249,7 @@ private fun ParkRoot(container: AppContainer) {
                     onOpenSubscriptions = { pushUnique(Route.Subscriptions) },
                     onOpenStorage = { pushUnique(Route.Storage) },
                     onOpenBackup = { pushUnique(Route.Backup) },
+                    onOpenTavern = { pushUnique(Route.Tavern) },
                 )
             }
 
@@ -372,6 +375,18 @@ private fun ParkRoot(container: AppContainer) {
                 DictionaryScreen(container = container, onBack = { pop() })
             }
 
+            entry<Route.Tavern>(swipeDismiss = NavSwipeDirection.LeftToRight) {
+                TavernScreen(
+                    container = container,
+                    onBack = { pop() },
+                    onOpenChat = { id, title -> pushUnique(Route.TavernChat(id, title)) },
+                )
+            }
+
+            entry<Route.TavernChat>(swipeDismiss = NavSwipeDirection.LeftToRight) { route ->
+                TavernChatScreen(characterId = route.characterId, container = container, onBack = { pop() })
+            }
+
             entry<Route.CategoryManage>(swipeDismiss = NavSwipeDirection.LeftToRight) {
                 CategoryManageScreen(container = container, onBack = { pop() })
             }
@@ -443,6 +458,7 @@ private fun ParkAppShell(
     onOpenSubscriptions: () -> Unit,
     onOpenStorage: () -> Unit,
     onOpenBackup: () -> Unit,
+    onOpenTavern: () -> Unit,
 ) {
     val settings by container.settings.collectAsState()
     val tabs = remember { MainTab.entries.toList() }
@@ -548,6 +564,7 @@ private fun ParkAppShell(
                             onOpenSubscriptions = onOpenSubscriptions,
                             onOpenStorage = onOpenStorage,
                             onOpenBackup = onOpenBackup,
+                            onOpenTavern = onOpenTavern,
                         )
                     }
                 }
@@ -610,6 +627,7 @@ private fun ParkAppShell(
                             onOpenSubscriptions = onOpenSubscriptions,
                             onOpenStorage = onOpenStorage,
                             onOpenBackup = onOpenBackup,
+                            onOpenTavern = onOpenTavern,
                         )
                     }
                 }
@@ -636,6 +654,7 @@ private fun MainPagerContent(
     onOpenSubscriptions: () -> Unit,
     onOpenStorage: () -> Unit,
     onOpenBackup: () -> Unit,
+    onOpenTavern: () -> Unit,
 ) {
     HorizontalPager(
         state = pagerState,
@@ -678,6 +697,7 @@ private fun MainPagerContent(
                 onOpenSubscriptions = onOpenSubscriptions,
                 onOpenStorage = onOpenStorage,
                 onOpenBackup = onOpenBackup,
+                onOpenTavern = onOpenTavern,
             )
         }
     }

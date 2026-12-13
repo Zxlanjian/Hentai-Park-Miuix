@@ -108,6 +108,7 @@ fun SettingsScreen(
     onOpenSubscriptions: () -> Unit,
     onOpenStorage: () -> Unit,
     onOpenBackup: () -> Unit,
+    onOpenTavern: () -> Unit,
 ) {
     val settings by container.settings.collectAsState()
     val allPlugins by container.plugins.collectAsState()
@@ -239,6 +240,12 @@ fun SettingsScreen(
                             summary = if (settings.autoTranslateContent) "多语言搜索 · 自动翻译已开启" else "多语言搜索、内容翻译",
                             onClick = { onOpenSection("search") },
                             startAction = { SettingIcon(MiuixIcons.Symbol.Search) },
+                        )
+                        ArrowPreference(
+                            title = "酒馆",
+                            summary = "AI 角色扮演（OpenAI 兼容接口，本地存角色与对话）",
+                            onClick = onOpenTavern,
+                            startAction = { SettingIcon(MiuixIcons.Symbol.Favorites) },
                         )
                     }
                 }

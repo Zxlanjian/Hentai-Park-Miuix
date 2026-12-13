@@ -94,6 +94,8 @@ class AppContainer(private val context: Context) {
     val appUpdateChecker by lazy { AppUpdateChecker() }
 
     val translationService by lazy { TranslationService() }
+    val tavern by lazy { TavernRepository(dataDir) }
+    val tavernService by lazy { TavernService() }
 
     private val settingsStore = JsonStore(
         File(dataDir, "settings.json"),
@@ -169,6 +171,7 @@ class AppContainer(private val context: Context) {
         _history.value = historyStore.load()
         _downloads.value = downloadsStore.load()
         _subscriptions.value = subscriptionsStore.load()
+        tavern.load()
 
         val indexText = runCatching {
             context.assets.open("sources/index.json").bufferedReader().use { it.readText() }

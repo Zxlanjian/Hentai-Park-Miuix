@@ -573,6 +573,11 @@ data class AppSettingsData(
     val blockedAuthors: Map<String, String> = emptyMap(),
     val blockPresets: Map<String, BlockPresetState> = emptyMap(),
 
+    // 酒馆（AI 角色扮演）
+    val tavernBaseUrl: String = "https://api.openai.com/v1",
+    val tavernApiKey: String = "",
+    val tavernModel: String = "gpt-4o-mini",
+
     // 站点、更新与备份
     val homeDimension: String = "all", // all, twoD, threeD
     val homeMedia: String = "all",     // all, image, video, voice, other

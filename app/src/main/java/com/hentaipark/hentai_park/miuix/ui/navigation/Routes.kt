@@ -89,6 +89,12 @@ sealed interface Route : NavKey {
 
     @Serializable
     data object Dictionary : Route
+
+    @Serializable
+    data object Tavern : Route
+
+    @Serializable
+    data class TavernChat(val characterId: String, val title: String = "") : Route
 }
 
 enum class MainTab(val title: String) {
