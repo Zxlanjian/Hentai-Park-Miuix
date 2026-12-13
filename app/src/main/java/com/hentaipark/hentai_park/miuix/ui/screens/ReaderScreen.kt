@@ -108,6 +108,14 @@ fun ReaderScreen(
         loading = true
         error = null
         scope.launch {
+            val local = container.localChapterFiles(sourceKey, workId, chapterId)
+            if (local != null) {
+                pages = local.map { f ->
+                    PageImage(url = f.toURI().toString(), headers = emptyMap())
+                }
+                loading = false
+                return@launch
+            }
             runCatching {
                 container.jsEngine.chapter(sourceKey, entry.file, workId, chapterId)
             }.onSuccess { result ->
@@ -354,3 +362,4 @@ private fun ReaderPageImage(
         modifier = modifier,
     )
 }
+

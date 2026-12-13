@@ -99,6 +99,9 @@ fun DetailScreen(
     container: AppContainer,
     onBack: () -> Unit,
     onOpenReader: (sourceKey: String, workId: String, chapterId: String?, title: String) -> Unit,
+    onOpenVideo: (sourceKey: String, workId: String, title: String) -> Unit = { _, _, _ -> },
+    onOpenNovel: (sourceKey: String, workId: String, chapterId: String?, title: String) -> Unit = { _, _, _, _ -> },
+
     onOpenSource: (String) -> Unit,
     onOpenSearch: (sourceKey: String, keyword: String, filtersJson: String?) -> Unit,
     onOpenDetail: (String, String) -> Unit,
@@ -106,6 +109,7 @@ fun DetailScreen(
     val settings by container.settings.collectAsState()
     val libraryDoc by container.library.collectAsState()
     val authorFavDoc by container.authorFavorites.collectAsState()
+    val historyDoc by container.history.collectAsState()
     val scope = rememberCoroutineScope()
 
     val sourceEntry = remember(sourceKey) { container.findSource(sourceKey) }
@@ -242,6 +246,10 @@ fun DetailScreen(
                     val d = detail!!
                     val chapters = if (reverseChapters) d.chapters.reversed() else d.chapters
                     val startChapterId = d.singleChapterId ?: d.chapters.firstOrNull()?.id
+                    val resumeChapterId = remember(historyDoc.records, sourceKey, workId) {
+                        historyDoc.records.firstOrNull { it.sourceKey == sourceKey && it.id == workId }?.chapterId
+                    }
+                    val effectiveChapterId = resumeChapterId ?: startChapterId
 
                     LazyColumn(
                         state = listState,
@@ -352,11 +360,16 @@ fun DetailScreen(
                                                     title = d.title,
                                                     cover = d.cover,
                                                     coverAspect = d.coverAspect,
-                                                    chapterId = startChapterId,
+                                                    chapterId = effectiveChapterId,
                                                 ),
                                             )
                                         }
-                                        onOpenReader(d.sourceKey, d.id, startChapterId, d.title)
+                                        when {
+                                            d.type == "video" -> onOpenVideo(d.sourceKey, d.id, d.title)
+                                            d.type == "novel" ->
+                                                onOpenNovel(d.sourceKey, d.id, effectiveChapterId, d.title)
+                                            else -> onOpenReader(d.sourceKey, d.id, effectiveChapterId, d.title)
+                                        }
                                     },
                                     colors = ButtonDefaults.buttonColorsPrimary(),
                                     modifier = Modifier.weight(1f),
@@ -372,7 +385,11 @@ fun DetailScreen(
                                             tint = MiuixTheme.colorScheme.onPrimary,
                                         )
                                         Text(
-                                            text = "开始阅读",
+                                            text = when {
+                                                d.type == "video" -> "立即播放"
+                                                resumeChapterId != null -> "继续阅读"
+                                                else -> "开始阅读"
+                                            },
                                             color = MiuixTheme.colorScheme.onPrimary,
                                         )
                                     }
@@ -414,9 +431,23 @@ fun DetailScreen(
                                     IconButton(
                                         onClick = {
                                             val entry = sourceEntry ?: return@IconButton
-                                            statusBanner = "正在解析章节并加入下载…"
+                                            statusBanner = "正在解析下载内容…"
                                             scope.launch {
                                                 runCatching {
+                                                    if (d.type == "video") {
+                                                        val sources = container.jsEngine.videos(d.sourceKey, entry.file, d.id)
+                                                        val v = sources.firstOrNull() ?: error("没有可下载的视频源")
+                                                        container.enqueueVideoDownload(
+                                                            sourceKey = d.sourceKey,
+                                                            workId = d.id,
+                                                            title = d.title,
+                                                            cover = d.cover,
+                                                            url = v.url,
+                                                            headers = v.headers.ifEmpty { d.imageHeaders },
+                                                            label = v.label.ifBlank { v.quality }.ifBlank { "video" },
+                                                        )
+                                                        return@runCatching
+                                                    }
                                                     val pages = container.jsEngine.chapter(
                                                         d.sourceKey,
                                                         entry.file,
@@ -766,3 +797,7 @@ fun DetailScreen(
         }
     }
 }
+
+
+
+

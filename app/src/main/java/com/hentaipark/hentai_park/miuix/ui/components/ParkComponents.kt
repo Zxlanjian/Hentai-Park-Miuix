@@ -277,6 +277,13 @@ fun ParkCoverImage(
     }
 }
 
+/** 网格列数：0=自适应，其它=固定列数。 */
+fun parkGridCells(columns: Int, target: Dp = 112.dp): androidx.compose.foundation.lazy.grid.GridCells =
+    if (columns <= 0) {
+        androidx.compose.foundation.lazy.grid.GridCells.Adaptive(target)
+    } else {
+        androidx.compose.foundation.lazy.grid.GridCells.Fixed(columns)
+    }
 @Composable
 fun WorkCoverTile(
     item: WorkItem,
@@ -432,3 +439,4 @@ fun ParkConfirmationAction(
         )
     }
 }
+

@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.hentaipark.hentai_park.miuix.data.AppContainer
 import com.hentaipark.hentai_park.miuix.data.BackupOptions
+import com.hentaipark.hentai_park.miuix.data.SubscriptionUpdateResult
 import com.hentaipark.hentai_park.miuix.model.BackupFileInfo
 import com.hentaipark.hentai_park.miuix.model.BlockPresetState
 import com.hentaipark.hentai_park.miuix.model.SourceCategory
@@ -64,6 +65,7 @@ import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Scaffold
@@ -99,6 +101,18 @@ private fun formatBytes(bytes: Long): String {
     return "%.2f GB".format(mb / 1024.0)
 }
 
+private fun latestCheckLabel(last: Long): String {
+    if (last <= 0L) return "尚未检查过"
+    val fmt = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
+    val minutes = ((System.currentTimeMillis() - last) / 60_000).coerceAtLeast(0)
+    val ago = when {
+        minutes < 1 -> "刚刚"
+        minutes < 60 -> "${minutes} 分钟前"
+        minutes < 1440 -> "${minutes / 60} 小时前"
+        else -> "${minutes / 1440} 天前"
+    }
+    return "上次检查：${fmt.format(Date(last))}（$ago）"
+}
 private fun formatTime(ms: Long): String {
     if (ms <= 0L) return "从未"
     return SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(ms))
@@ -946,6 +960,9 @@ fun SubscriptionsScreen(
     val scope = rememberCoroutineScope()
     val scrollBehavior = MiuixScrollBehavior()
     val backdrop = rememberParkBackdrop()
+    var checking by remember { mutableStateOf(false) }
+    var checkStatus by remember { mutableStateOf<String?>(null) }
+    var updateResults by remember { mutableStateOf<List<SubscriptionUpdateResult>>(emptyList()) }
 
     Scaffold(
         topBar = {
@@ -1017,6 +1034,80 @@ fun SubscriptionsScreen(
                     }
                 }
 
+                item(key = "subs_check") {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp)
+                            .padding(bottom = 12.dp),
+                        insideMargin = PaddingValues(14.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("立即检查全部订阅", style = MiuixTheme.textStyles.headline2)
+                                Text(
+                                    text = checkStatus ?: latestCheckLabel(settings.lastSubscriptionCheck),
+                                    style = MiuixTheme.textStyles.footnote1,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                )
+                            }
+                            Button(
+                                onClick = {
+                                    if (checking) return@Button
+                                    checking = true
+                                    checkStatus = "正在检查…"
+                                    scope.launch {
+                                        val results = runCatching {
+                                            container.updateService.checkAll(notify = true)
+                                        }.getOrElse { emptyList() }
+                                        updateResults = results.filter { it.fresh.isNotEmpty() }
+                                        checking = false
+                                        checkStatus = buildString {
+                                            append("检查完成：")
+                                            append(if (updateResults.isEmpty()) "没有新内容" else "${updateResults.size} 个订阅有更新")
+                                        }
+                                        container.updateSettings { it.copy(lastSubscriptionCheck = System.currentTimeMillis()) }
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColorsPrimary(),
+                            ) {
+                                if (checking) {
+                                    InfiniteProgressIndicator(modifier = Modifier.size(18.dp))
+                                } else {
+                                    Text("检查", color = MiuixTheme.colorScheme.onPrimary)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (updateResults.isNotEmpty()) {
+                    item(key = "subs_updates_hdr") {
+                        SmallTitle(text = "本次检查的新内容")
+                    }
+                    items(updateResults, key = { "upd_" + it.item.sourceKey + it.item.target }) { result ->
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                            insideMargin = PaddingValues(14.dp),
+                        ) {
+                            Column {
+                                Text(result.headline, style = MiuixTheme.textStyles.headline2)
+                                Text(
+                                    text = result.fresh.take(3).joinToString("、") { it.title },
+                                    style = MiuixTheme.textStyles.footnote1,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    maxLines = 2,
+                                )
+                            }
+                        }
+                    }
+                }
                 item(key = "subs_list_hdr") {
                     SmallTitle(text = "已订阅目标 (${subsDoc.items.size})")
                 }
@@ -1464,3 +1555,6 @@ fun SourceSettingsScreen(
         }
     }
 }
+
+
+

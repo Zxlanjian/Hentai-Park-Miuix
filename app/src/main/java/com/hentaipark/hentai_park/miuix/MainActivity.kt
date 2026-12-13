@@ -1,5 +1,8 @@
 package com.hentaipark.hentai_park.miuix
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -53,9 +56,12 @@ import com.hentaipark.hentai_park.miuix.ui.screens.HomeScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.LogsScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.OnboardingScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.RankingsScreen
+import com.hentaipark.hentai_park.miuix.ui.screens.NovelReaderScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.ReaderScreen
+import com.hentaipark.hentai_park.miuix.ui.screens.VideoPlayerScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.SearchScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.SettingsDetailScreen
+import com.hentaipark.hentai_park.miuix.ui.screens.DictionaryScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.SettingsScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.ShelfScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.SitesScreen
@@ -107,6 +113,12 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
+        }
 
         val container = (application as ParkApp).container
         setContent {
@@ -214,9 +226,33 @@ private fun ParkRoot(container: AppContainer) {
                         pushUnique(Route.Search(sk, kw, filters))
                     },
                     onOpenDetail = { sk, wid -> pushUnique(Route.Detail(sk, wid)) },
+                    onOpenVideo = { sk, wid, t -> pushUnique(Route.Video(sk, wid, t)) },
+                    onOpenNovel = { sk, wid, ch, t -> pushUnique(Route.Novel(sk, wid, ch, t)) },
                 )
             }
 
+            entry<Route.Video>(swipeDismiss = NavSwipeDirection.LeftToRight) { route ->
+                VideoPlayerScreen(
+                    sourceKey = route.sourceKey,
+                    workId = route.workId,
+                    title = route.title,
+                    container = container,
+                    onBack = { pop() },
+                    onOpenVerify = { sk, url -> pushUnique(Route.WebVerify(sk, url, false)) },
+                )
+            }
+
+            entry<Route.Novel>(swipeDismiss = NavSwipeDirection.LeftToRight) { route ->
+                NovelReaderScreen(
+                    sourceKey = route.sourceKey,
+                    workId = route.workId,
+                    chapterId = route.chapterId,
+                    title = route.title,
+                    container = container,
+                    onBack = { pop() },
+                    onOpenVerify = { sk, url -> pushUnique(Route.WebVerify(sk, url, false)) },
+                )
+            }
             entry<Route.Reader>(swipeDismiss = NavSwipeDirection.LeftToRight) { route ->
                 ReaderScreen(
                     sourceKey = route.sourceKey,
@@ -288,7 +324,12 @@ private fun ParkRoot(container: AppContainer) {
                     onOpenCategoryManage = { pushUnique(Route.CategoryManage) },
                     onOpenDomainOrder = { pushUnique(Route.DomainOrder) },
                     onOpenLogs = { pushUnique(Route.Logs) },
+                    onOpenDictionary = { pushUnique(Route.Dictionary) },
                 )
+            }
+
+            entry<Route.Dictionary>(swipeDismiss = NavSwipeDirection.LeftToRight) {
+                DictionaryScreen(container = container, onBack = { pop() })
             }
 
             entry<Route.CategoryManage>(swipeDismiss = NavSwipeDirection.LeftToRight) {
@@ -638,3 +679,8 @@ private fun IncognitoBanner(onDisable: () -> Unit) {
         )
     }
 }
+
+
+
+
+

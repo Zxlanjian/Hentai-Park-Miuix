@@ -22,12 +22,18 @@ import com.hentaipark.hentai_park.miuix.model.SourceIndexFile
 import com.hentaipark.hentai_park.miuix.model.SubscriptionItem
 import com.hentaipark.hentai_park.miuix.model.SubscriptionsDocument
 import com.hentaipark.hentai_park.miuix.model.WorkDetail
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -84,6 +90,7 @@ class AppContainer(private val context: Context) {
     val jsEngine = JsSourceEngine(context, httpService) { key -> settings.value.sourceSettings[key].orEmpty() }
     val backupService by lazy { BackupService(context, this) }
     val sourceUpdater by lazy { SourceUpdaterService(context, httpService, this) }
+    val updateService by lazy { SubscriptionUpdateService(context, this) }
 
     private val settingsStore = JsonStore(
         File(dataDir, "settings.json"),
@@ -224,8 +231,43 @@ class AppContainer(private val context: Context) {
                 }
             }
         }
+
+        NotificationHelper.ensureChannel(context)
+        // Subscription refresh: respect configured hours, require a saved baseline
+        val subHours = loadedSettings.subscriptionUpdateHours
+        if (subHours > 0 && _subscriptions.value.items.any { it.enabled }) {
+            val intervalMs = subHours * 3600_000L
+            if (System.currentTimeMillis() - loadedSettings.lastSubscriptionCheck >= intervalMs) {
+                runCatching {
+                    updateService.checkAll(notify = true)
+                    updateSettings { it.copy(lastSubscriptionCheck = System.currentTimeMillis()) }
+                }
+            }
+        }
     }
 
+    suspend fun replaceSubscription(item: SubscriptionItem) {
+        val replaced = _subscriptions.value.items.map { existing ->
+            if (existing.sourceKey == item.sourceKey && existing.target == item.target && existing.dimension == item.dimension) {
+                item
+            } else {
+                existing
+            }
+        }
+        if (replaced.none { it.sourceKey == item.sourceKey && it.target == item.target && it.dimension == item.dimension }) {
+            return
+        }
+        val next = SubscriptionsDocument(items = replaced)
+        _subscriptions.value = next
+        subscriptionsStore.save(next)
+    }
+
+    fun dictionaryWords(): List<String> = settings.value.dictionaryWords
+
+    suspend fun saveDictionaryWords(words: List<String>) {
+        val unique = words.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(500)
+        updateSettings { it.copy(dictionaryWords = unique) }
+    }
     fun findSource(key: String): SourceIndexEntry? {
         val plugin = _plugins.value.firstOrNull { it.key == key }
         if (plugin != null) {
@@ -556,6 +598,14 @@ class AppContainer(private val context: Context) {
         historyStore.save(next)
     }
 
+    val exportService = ExportService(context)
+
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val downloadJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
+    private val downloadSlots = kotlinx.coroutines.sync.Semaphore(3)
+
+    fun downloadActive(taskId: String): Boolean = downloadJobs[taskId]?.isActive == true
+
     suspend fun enqueueDownload(
         sourceKey: String,
         workId: String,
@@ -568,7 +618,7 @@ class AppContainer(private val context: Context) {
         val taskId = UUID.randomUUID().toString()
         val taskDir = File(downloadsDir, "${sourceKey}_${workId}_${chapterId ?: "main"}")
         taskDir.mkdirs()
-
+        writeBundleMeta(taskDir, sourceKey, workId, title, cover, chapterId, chapterTitle, pages.size)
         val initial = DownloadTaskItem(
             taskId = taskId,
             sourceKey = sourceKey,
@@ -577,43 +627,204 @@ class AppContainer(private val context: Context) {
             cover = cover,
             chapterId = chapterId,
             chapterTitle = chapterTitle,
-            status = DownloadStatus.RUNNING,
+            status = DownloadStatus.QUEUED,
             completedPages = 0,
             totalPages = pages.size,
             localDir = taskDir.absolutePath,
         )
         updateTask(initial)
+        launchDownload(initial, pages, 0)
+    }
 
-        withContext(Dispatchers.IO) {
-            var completed = 0
+    suspend fun enqueueVideoDownload(
+        sourceKey: String,
+        workId: String,
+        title: String,
+        cover: String?,
+        url: String,
+        headers: Map<String, String>,
+        label: String,
+    ) {
+        val taskId = UUID.randomUUID().toString()
+        val taskDir = File(downloadsDir, "${sourceKey}_${workId}_video")
+        taskDir.mkdirs()
+        val safeLabel = label.replace(Regex("[^A-Za-z0-9\\u4e00-\\u9fff_.-]"), "_").take(60).ifBlank { "video" }
+        val target = File(taskDir, "$safeLabel.mp4")
+        val initial = DownloadTaskItem(
+            taskId = taskId,
+            sourceKey = sourceKey,
+            workId = workId,
+            title = title,
+            cover = cover,
+            chapterId = null,
+            chapterTitle = label,
+            status = DownloadStatus.QUEUED,
+            completedPages = 0,
+            totalPages = 1,
+            localDir = taskDir.absolutePath,
+        )
+        updateTask(initial)
+        val job = appScope.launch {
+            updateTask(initial.copy(status = DownloadStatus.RUNNING))
             try {
-                for ((idx, page) in pages.withIndex()) {
-                    val req = Request.Builder().url(page.url).apply {
-                        page.headers.forEach { (k, v) -> header(k, v) }
+                downloadSlots.withPermit {
+                    val req = Request.Builder().url(url).apply {
+                        headers.forEach { (k, v) -> header(k, v) }
                     }.build()
                     httpService.mediaClient.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) error("HTTP ${resp.code}")
-                        val bytes = resp.body?.bytes() ?: error("Empty image")
-                        val ext = when {
-                            page.url.contains(".png", true) -> "png"
-                            page.url.contains(".webp", true) -> "webp"
-                            else -> "jpg"
+                        val body = resp.body ?: error("Empty body")
+                        val total = body.contentLength().coerceAtLeast(0L)
+                        body.byteStream().use { input ->
+                            target.outputStream().use { output ->
+                                val buf = ByteArray(64 * 1024)
+                                var written = 0L
+                                while (true) {
+                                    ensureActive()
+                                    val n = input.read(buf)
+                                    if (n < 0) break
+                                    output.write(buf, 0, n)
+                                    written += n
+                                    if (total > 0) {
+                                        val pct = (written * 100 / total).toInt().coerceIn(0, 99)
+                                        if (pct != initial.completedPages) {
+                                            updateTask(initial.copy(completedPages = pct, status = DownloadStatus.RUNNING))
+                                        }
+                                    }
+                                }
+                            }
                         }
-                        File(taskDir, "${idx.toString().padStart(4, '0')}.$ext").writeBytes(bytes)
                     }
-                    completed++
-                    updateTask(initial.copy(completedPages = completed, status = DownloadStatus.RUNNING))
                 }
-                updateTask(initial.copy(completedPages = completed, status = DownloadStatus.COMPLETED))
+                updateTask(initial.copy(completedPages = 100, status = DownloadStatus.COMPLETED))
+            } catch (c: kotlinx.coroutines.CancellationException) {
+                updateTask(initial.copy(status = DownloadStatus.PAUSED))
+                throw c
+            } catch (t: Throwable) {
+                updateTask(initial.copy(status = DownloadStatus.FAILED, errorMessage = t.message))
+            } finally {
+                downloadJobs.remove(taskId)
+            }
+        }
+        downloadJobs[taskId] = job
+    }
+
+    private fun launchDownload(item: DownloadTaskItem, pages: List<PageImage>, startAt: Int) {
+        val job = appScope.launch {
+            var completed = startAt
+            updateTask(item.copy(status = DownloadStatus.RUNNING, completedPages = completed))
+            try {
+                downloadSlots.withPermit {
+                    for (idx in startAt until pages.size) {
+                        ensureActive()
+                        val page = pages[idx]
+                        val file = File(item.localDir, pageFileName(idx, page.url))
+                        if (!file.exists()) {
+                            val req = Request.Builder().url(page.url).apply {
+                                page.headers.forEach { (k, v) -> header(k, v) }
+                            }.build()
+                            httpService.mediaClient.newCall(req).execute().use { resp ->
+                                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                                val bytes = resp.body?.bytes() ?: error("Empty image")
+                                file.writeBytes(bytes)
+                            }
+                        }
+                        completed = idx + 1
+                        updateTask(item.copy(completedPages = completed, status = DownloadStatus.RUNNING))
+                    }
+                }
+                writeBundleMeta(
+                    File(item.localDir), item.sourceKey, item.workId, item.title, item.cover,
+                    item.chapterId, item.chapterTitle, pages.size, completed = true,
+                )
+                updateTask(item.copy(completedPages = pages.size, status = DownloadStatus.COMPLETED))
+            } catch (c: kotlinx.coroutines.CancellationException) {
+                updateTask(item.copy(completedPages = completed, status = DownloadStatus.PAUSED))
+                throw c
             } catch (t: Throwable) {
                 updateTask(
-                    initial.copy(
+                    item.copy(
                         completedPages = completed,
                         status = DownloadStatus.FAILED,
                         errorMessage = t.message,
                     ),
                 )
+            } finally {
+                downloadJobs.remove(item.taskId)
             }
+        }
+        downloadJobs[item.taskId] = job
+    }
+
+    fun pauseDownload(taskId: String) {
+        downloadJobs[taskId]?.cancel()
+    }
+
+    suspend fun resumeDownload(taskId: String) {
+        val task = _downloads.value.tasks.firstOrNull { it.taskId == taskId } ?: return
+        if (downloadActive(taskId)) return
+        val entry = findSource(task.sourceKey)
+        if (entry == null) {
+            updateTask(task.copy(status = DownloadStatus.FAILED, errorMessage = "插件不存在或已停用"))
+            return
+        }
+        val pages = runCatching { jsEngine.chapter(task.sourceKey, entry.file, task.workId, task.chapterId) }
+            .getOrElse { err ->
+                updateTask(task.copy(status = DownloadStatus.FAILED, errorMessage = err.message ?: "章节解析失败"))
+                return
+            }
+        launchDownload(task, pages, task.completedPages.coerceIn(0, pages.size))
+    }
+
+    /** 已下载章节的本地图片；无下载时返回 null。 */
+    fun localChapterFiles(sourceKey: String, workId: String, chapterId: String?): List<File>? {
+        val dir = File(downloadsDir, "${sourceKey}_${workId}_${chapterId ?: "main"}")
+        if (!dir.isDirectory) return null
+        val files = dir.listFiles()
+            ?.filter { it.isFile && it.extension.lowercase() in setOf("jpg", "jpeg", "png", "webp") }
+            ?.sortedBy { it.name }
+            .orEmpty()
+        return files.ifEmpty { null }
+    }
+
+    fun hasLocalChapter(sourceKey: String, workId: String, chapterId: String?): Boolean =
+        localChapterFiles(sourceKey, workId, chapterId) != null
+
+    private fun pageFileName(idx: Int, url: String): String {
+        val ext = when {
+            url.contains(".png", true) -> "png"
+            url.contains(".webp", true) -> "webp"
+            else -> "jpg"
+        }
+        return "${idx.toString().padStart(4, '0')}.$ext"
+    }
+
+    private fun writeBundleMeta(
+        dir: File,
+        sourceKey: String,
+        workId: String,
+        title: String,
+        cover: String?,
+        chapterId: String?,
+        chapterTitle: String?,
+        pageCount: Int,
+        completed: Boolean = false,
+    ) {
+        runCatching {
+            val meta = kotlinx.serialization.json.buildJsonObject {
+                put("format", kotlinx.serialization.json.JsonPrimitive("parkbundle"))
+                put("version", kotlinx.serialization.json.JsonPrimitive(1))
+                put("sourceKey", kotlinx.serialization.json.JsonPrimitive(sourceKey))
+                put("workId", kotlinx.serialization.json.JsonPrimitive(workId))
+                put("title", kotlinx.serialization.json.JsonPrimitive(title))
+                put("cover", kotlinx.serialization.json.JsonPrimitive(cover ?: ""))
+                put("chapterId", kotlinx.serialization.json.JsonPrimitive(chapterId ?: ""))
+                put("chapterTitle", kotlinx.serialization.json.JsonPrimitive(chapterTitle ?: ""))
+                put("pageCount", kotlinx.serialization.json.JsonPrimitive(pageCount))
+                put("completed", kotlinx.serialization.json.JsonPrimitive(completed))
+                put("savedAt", kotlinx.serialization.json.JsonPrimitive(System.currentTimeMillis()))
+            }
+            File(dir, "bundle.json").writeText(meta.toString())
         }
     }
 
@@ -625,6 +836,7 @@ class AppContainer(private val context: Context) {
     }
 
     suspend fun removeDownloadTask(taskId: String) {
+        downloadJobs.remove(taskId)?.cancel()
         val target = _downloads.value.tasks.firstOrNull { it.taskId == taskId }
         if (target != null && target.localDir.isNotBlank()) {
             withContext(Dispatchers.IO) { File(target.localDir).deleteRecursively() }
@@ -633,7 +845,6 @@ class AppContainer(private val context: Context) {
         _downloads.value = next
         downloadsStore.save(next)
     }
-
     fun getStorageSummary(): Map<String, Long> {
         fun dirSize(f: File): Long {
             if (!f.exists()) return 0L
@@ -656,3 +867,8 @@ class AppContainer(private val context: Context) {
         httpService.cookieJar.clear(key, null)
     }
 }
+
+
+
+
+

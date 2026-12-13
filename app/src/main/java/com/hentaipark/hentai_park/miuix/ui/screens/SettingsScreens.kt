@@ -331,6 +331,7 @@ fun SettingsDetailScreen(
     onOpenCategoryManage: () -> Unit,
     onOpenDomainOrder: () -> Unit,
     onOpenLogs: () -> Unit,
+    onOpenDictionary: () -> Unit,
 ) {
     val settings by container.settings.collectAsState()
     val lastCheck by container.lastSourceCheck.collectAsState()
@@ -760,6 +761,21 @@ fun SettingsDetailScreen(
                     }
 
                     "search" -> {
+                        item(key = "dict_entry") {
+                            SmallTitle(text = "搜索联想")
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp)
+                                    .padding(bottom = 12.dp),
+                            ) {
+                                ArrowPreference(
+                                    title = "词典",
+                                    summary = "为搜索框提供本地联想词（${settings.dictionaryWords.size} 个）",
+                                    onClick = onOpenDictionary,
+                                )
+                            }
+                        }
                         item(key = "translate_section") {
                             SmallTitle(text = "内容翻译")
                             Card(
@@ -1124,3 +1140,4 @@ private fun SettingIcon(symbol: VariableSymbol) {
         tint = MiuixTheme.colorScheme.onBackground,
     )
 }
+

@@ -268,6 +268,7 @@ data class WorkDetail(
     val subtitle: String? = null,
     val cover: String? = null,
     val coverAspect: Double = 0.72,
+    val type: String = "comic",
     val url: String? = null,
     val description: String? = null,
     val category: String? = null,
@@ -317,6 +318,13 @@ data class CommentItem(
     val content: String = "",
     val time: String? = null,
     val likes: Int? = null,
+)
+
+@Serializable
+data class MagnetResource(
+    val title: String = "",
+    val size: String? = null,
+    val magnet: String? = null,
 )
 
 @Serializable
@@ -441,6 +449,8 @@ data class SubscriptionItem(
     val dimension: String = "posts",
     val enabled: Boolean = true,
     val notify: Boolean = true,
+    val seenIds: List<String> = emptyList(),
+    val lastChecked: Long = 0L,
 )
 
 @Serializable
@@ -507,6 +517,9 @@ data class AppSettingsData(
     // 阅读与短视频
     val readerMode: Int = 0, // 0=条漫纵向, 1=LTR翻页, 2=RTL日漫翻页
     val keepScreenOn: Boolean = true,
+    val dictionaryWords: List<String> = emptyList(),
+    val novelFontSize: Int = 18,
+    val novelLineHeight: Float = 1.8f,
     val volumeKeyPaging: Boolean = true,
     val tapToPage: Boolean = true,
     val preloadPages: Int = 4,
@@ -551,6 +564,7 @@ data class AppSettingsData(
     val subscriptionUpdateHours: Int = 6,
     val subscriptionNotifications: Boolean = false,
     val subscriptionNotificationPreview: Boolean = false,
+    val lastSubscriptionCheck: Long = 0L,
 
     // 内容过滤
     val blockedTags: List<String> = emptyList(),
@@ -584,3 +598,6 @@ enum class AccentPreset(val label: String, val colorLong: Long) {
     PLUM("梅紫", 0xFF8A5C9E),
     SAKURA("樱粉", 0xFFC25878),
 }
+
+
+

@@ -68,7 +68,7 @@ Park.register({
       key: 'genre',
       type: 'select',
       label: '默认类型',
-      default: '全部',
+      default: '裏番',
       options: ['全部', '裏番', '泡麵番', 'Motion Anime', '3DCG', '2.5D', '2D動畫', 'AI生成', 'MMD', 'Cosplay'].map((g) => ({
         value: g,
         label: g,
