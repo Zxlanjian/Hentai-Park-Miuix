@@ -8,3 +8,7 @@ local.properties
 *.p12
 .idea/
 *.iml
+.kotlin/
+
+# Gradle local daemon JVM criteria (generated)
+gradle/gradle-daemon-jvm.properties

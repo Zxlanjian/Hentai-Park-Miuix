@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import com.hentaipark.hentai_park.miuix.data.AppContainer
 import com.hentaipark.hentai_park.miuix.model.WorkItem
 import com.hentaipark.hentai_park.miuix.ui.components.ParkAdaptiveTopBar
+import com.hentaipark.hentai_park.miuix.ui.components.parkGridCells
 import com.hentaipark.hentai_park.miuix.ui.components.ParkBarIconButton
 import com.hentaipark.hentai_park.miuix.ui.components.ParkTagPill
 import com.hentaipark.hentai_park.miuix.ui.components.WorkCoverTile
@@ -235,7 +236,7 @@ fun ShelfScreen(
                             }
                         } else if (settings.libraryDisplayGrid) {
                             LazyVerticalGrid(
-                                columns = GridCells.Adaptive(112.dp),
+                                columns = parkGridCells(settings.gridColumns),
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .scrollEndHaptic()
@@ -503,3 +504,5 @@ fun ShelfScreen(
         }
     }
 }
+
+

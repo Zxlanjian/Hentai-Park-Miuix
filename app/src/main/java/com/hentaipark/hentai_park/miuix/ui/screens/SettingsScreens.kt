@@ -1,5 +1,7 @@
 package com.hentaipark.hentai_park.miuix.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -7,6 +9,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -40,19 +44,25 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hentaipark.hentai_park.miuix.BuildConfig
 import com.hentaipark.hentai_park.miuix.data.AppContainer
+import com.hentaipark.hentai_park.miuix.data.AppUpdateInfo
+import com.hentaipark.hentai_park.miuix.data.DownloadExporter
 import com.hentaipark.hentai_park.miuix.model.AccentPreset
 import com.hentaipark.hentai_park.miuix.model.BlockPresetState
 import com.hentaipark.hentai_park.miuix.model.SourceCategory
+import com.hentaipark.hentai_park.miuix.ui.components.AppUpdateDialog
 import com.hentaipark.hentai_park.miuix.ui.components.ParkAdaptiveTopBar
 import com.hentaipark.hentai_park.miuix.ui.components.ParkTagPill
 import com.hentaipark.hentai_park.miuix.ui.theme.LocalGlassEnabled
 import com.hentaipark.hentai_park.miuix.ui.theme.rememberParkBackdrop
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Icon
@@ -103,6 +113,7 @@ fun SettingsScreen(
     onOpenSubscriptions: () -> Unit,
     onOpenStorage: () -> Unit,
     onOpenBackup: () -> Unit,
+    onOpenTavern: () -> Unit,
 ) {
     val settings by container.settings.collectAsState()
     val allPlugins by container.plugins.collectAsState()
@@ -235,6 +246,12 @@ fun SettingsScreen(
                             onClick = { onOpenSection("search") },
                             startAction = { SettingIcon(MiuixIcons.Symbol.Search) },
                         )
+                        ArrowPreference(
+                            title = "酒馆",
+                            summary = "AI 角色扮演（OpenAI 兼容接口，本地存角色与对话）",
+                            onClick = onOpenTavern,
+                            startAction = { SettingIcon(MiuixIcons.Symbol.Favorites) },
+                        )
                     }
                 }
 
@@ -331,6 +348,7 @@ fun SettingsDetailScreen(
     onOpenCategoryManage: () -> Unit,
     onOpenDomainOrder: () -> Unit,
     onOpenLogs: () -> Unit,
+    onOpenDictionary: () -> Unit,
 ) {
     val settings by container.settings.collectAsState()
     val lastCheck by container.lastSourceCheck.collectAsState()
@@ -349,6 +367,10 @@ fun SettingsDetailScreen(
     var showHomeCategoriesDialog by remember { mutableStateOf(false) }
     var checkingSources by remember { mutableStateOf(false) }
     var updateMessage by remember { mutableStateOf<String?>(null) }
+    var checkingAppUpdate by remember { mutableStateOf(false) }
+    var appUpdateMessage by remember { mutableStateOf<String?>(null) }
+    var appUpdateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
+    val settingsContext = LocalContext.current
 
     val sectionTitle = when (section) {
         "appearance" -> "外观"
@@ -715,11 +737,100 @@ fun SettingsDetailScreen(
                                         scope.launch { container.updateSettings { it.copy(deleteAfterRead = checked) } }
                                     },
                                 )
-                                ArrowPreference(
-                                    title = "下载位置",
-                                    summary = container.downloadsDir.absolutePath,
-                                    onClick = {},
+                                val pdfVals = listOf(0, 100, 200, 300, 500)
+                                val pdfLabels = listOf("单卷导出", "每卷 100 页", "每卷 200 页", "每卷 300 页", "每卷 500 页")
+                                OverlayDropdownPreference(
+                                    title = "PDF 分卷",
+                                    summary = if (settings.pdfPagesPerFile > 0) {
+                                        "导出时按 ${settings.pdfPagesPerFile} 页分卷写到所选目录"
+                                    } else {
+                                        "单文件导出；分卷时选择目录输出多个文件"
+                                    },
+                                    items = pdfLabels,
+                                    selectedIndex = pdfVals.indexOf(settings.pdfPagesPerFile).coerceAtLeast(0),
+                                    onSelectedIndexChange = { idx ->
+                                        scope.launch { container.updateSettings { it.copy(pdfPagesPerFile = pdfVals[idx]) } }
+                                    },
                                 )
+                                val ctx = LocalContext.current
+                                var dirStatus by remember { mutableStateOf<String?>(null) }
+                                val treeLauncher = rememberLauncherForActivityResult(
+                                    contract = ActivityResultContracts.OpenDocumentTree(),
+                                ) { uri ->
+                                    if (uri == null) return@rememberLauncherForActivityResult
+                                    runCatching {
+                                        ctx.contentResolver.takePersistableUriPermission(
+                                            uri,
+                                            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                                        )
+                                    }
+                                    scope.launch {
+                                        container.updateSettings { it.copy(downloadDirectory = uri.toString()) }
+                                    }
+                                }
+                                val dirUri = settings.downloadDirectory
+                                ArrowPreference(
+                                    title = "下载目录",
+                                    summary = dirUri?.let { "外部目录：${Uri.parse(it).lastPathSegment ?: it}" }
+                                        ?: "内部目录（未选择外部目录）",
+                                    onClick = { treeLauncher.launch(null) },
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp)
+                                        .padding(bottom = 12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Button(onClick = { treeLauncher.launch(null) }) {
+                                        Text("选择目录")
+                                    }
+                                    if (dirUri != null) {
+                                        Button(
+                                            onClick = {
+                                                scope.launch {
+                                                    dirStatus = "正在导出…"
+                                                    val result = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                        runCatching {
+                                                            DownloadExporter.export(
+                                                                ctx,
+                                                                Uri.parse(dirUri),
+                                                                container.downloadsDir,
+                                                            )
+                                                        }
+                                                    }
+                                                    dirStatus = result.fold(
+                                                        onSuccess = {
+                                                            "已导出 ${it.files} 个文件（${it.bytes / 1024 / 1024} MB）到 ${it.folder}"
+                                                        },
+                                                        onFailure = { "导出失败：${it.message}" },
+                                                    )
+                                                }
+                                            },
+                                        ) {
+                                            Text("导出下载")
+                                        }
+                                        Button(
+                                            onClick = {
+                                                dirStatus = null
+                                                scope.launch {
+                                                    container.updateSettings { it.copy(downloadDirectory = null) }
+                                                }
+                                            },
+                                            colors = ButtonDefaults.buttonColors(),
+                                        ) {
+                                            Text("清除")
+                                        }
+                                    }
+                                }
+                                if (dirStatus != null) {
+                                    Text(
+                                        text = dirStatus.orEmpty(),
+                                        style = MiuixTheme.textStyles.footnote1,
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                        modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp),
+                                    )
+                                }
                             }
                         }
 
@@ -760,6 +871,21 @@ fun SettingsDetailScreen(
                     }
 
                     "search" -> {
+                        item(key = "dict_entry") {
+                            SmallTitle(text = "搜索联想")
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp)
+                                    .padding(bottom = 12.dp),
+                            ) {
+                                ArrowPreference(
+                                    title = "词典",
+                                    summary = "为搜索框提供本地联想词（${settings.dictionaryWords.size} 个）",
+                                    onClick = onOpenDictionary,
+                                )
+                            }
+                        }
                         item(key = "translate_section") {
                             SmallTitle(text = "内容翻译")
                             Card(
@@ -975,6 +1101,32 @@ fun SettingsDetailScreen(
                                         scope.launch { container.updateSettings { it.copy(autoAppUpdates = checked) } }
                                     },
                                 )
+                                ArrowPreference(
+                                    title = if (checkingAppUpdate) "正在检查软件更新…" else "立即检查软件更新",
+                                    summary = appUpdateMessage
+                                        ?: "从 GitHub Releases 获取最新版本信息，发现新版本后跳转下载",
+                                    onClick = {
+                                        if (checkingAppUpdate) return@ArrowPreference
+                                        checkingAppUpdate = true
+                                        appUpdateMessage = null
+                                        scope.launch {
+                                            runCatching {
+                                                container.appUpdateChecker.check(BuildConfig.VERSION_NAME)
+                                            }.onSuccess { info ->
+                                                checkingAppUpdate = false
+                                                if (info != null) {
+                                                    appUpdateInfo = info
+                                                    appUpdateMessage = "发现新版本 v${info.version}"
+                                                } else {
+                                                    appUpdateMessage = "当前已是最新版本 v${BuildConfig.VERSION_NAME}"
+                                                }
+                                            }.onFailure { err ->
+                                                checkingAppUpdate = false
+                                                appUpdateMessage = "检查失败：${err.message}"
+                                            }
+                                        }
+                                    },
+                                )
                                 SwitchPreference(
                                     title = "启动时检查插件更新",
                                     checked = settings.autoSourceUpdates,
@@ -1111,6 +1263,17 @@ fun SettingsDetailScreen(
             }
         }
     }
+
+    AppUpdateDialog(
+        info = appUpdateInfo,
+        onDismiss = { appUpdateInfo = null },
+        onOpen = { url ->
+            appUpdateInfo = null
+            runCatching {
+                settingsContext.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            }
+        },
+    )
 }
 
 @Composable
@@ -1124,3 +1287,4 @@ private fun SettingIcon(symbol: VariableSymbol) {
         tint = MiuixTheme.colorScheme.onBackground,
     )
 }
+

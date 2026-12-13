@@ -1,5 +1,10 @@
 package com.hentaipark.hentai_park.miuix
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -28,6 +33,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -35,11 +41,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.navigationevent.NavigationEventInfo
 import androidx.navigationevent.compose.NavigationBackHandler
 import androidx.navigationevent.compose.rememberNavigationEventState
 import com.hentaipark.hentai_park.miuix.data.AppContainer
+import com.hentaipark.hentai_park.miuix.data.AppUpdateInfo
+import com.hentaipark.hentai_park.miuix.ui.components.AppUpdateDialog
 import com.hentaipark.hentai_park.miuix.ui.navigation.MainTab
 import com.hentaipark.hentai_park.miuix.ui.navigation.Route
 import com.hentaipark.hentai_park.miuix.ui.screens.BackupScreen
@@ -53,9 +62,18 @@ import com.hentaipark.hentai_park.miuix.ui.screens.HomeScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.LogsScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.OnboardingScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.RankingsScreen
+import com.hentaipark.hentai_park.miuix.ui.screens.AuthorWorksScreen
+import com.hentaipark.hentai_park.miuix.ui.screens.PlaylistPlayerScreen
+import com.hentaipark.hentai_park.miuix.ui.screens.ReverseSearchScreen
+import com.hentaipark.hentai_park.miuix.ui.screens.NovelReaderScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.ReaderScreen
+import com.hentaipark.hentai_park.miuix.ui.screens.VideoPlayerScreen
+import com.hentaipark.hentai_park.miuix.ui.screens.VoiceScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.SearchScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.SettingsDetailScreen
+import com.hentaipark.hentai_park.miuix.ui.screens.DictionaryScreen
+import com.hentaipark.hentai_park.miuix.ui.screens.TavernChatScreen
+import com.hentaipark.hentai_park.miuix.ui.screens.TavernScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.SettingsScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.ShelfScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.SitesScreen
@@ -108,6 +126,12 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
+        }
+
         val container = (application as ParkApp).container
         setContent {
             val settings by container.settings.collectAsState()
@@ -122,6 +146,40 @@ class MainActivity : ComponentActivity() {
             }
 
             ParkMiuixTheme(settings = settings) {
+                val context = LocalContext.current
+                var appUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+                LaunchedEffect(settings.onboarded, settings.autoAppUpdates) {
+                    if (settings.onboarded && settings.autoAppUpdates) {
+                        val info = runCatching {
+                            container.appUpdateChecker.check(BuildConfig.VERSION_NAME)
+                        }.getOrNull()
+                        if (info != null && info.version != settings.lastNotifiedAppVersion) {
+                            appUpdate = info
+                        }
+                    }
+                }
+                AppUpdateDialog(
+                    info = appUpdate,
+                    onDismiss = {
+                        appUpdate?.let { info ->
+                            scope.launch {
+                                container.updateSettings { it.copy(lastNotifiedAppVersion = info.version) }
+                            }
+                        }
+                        appUpdate = null
+                    },
+                    onOpen = { url ->
+                        appUpdate?.let { info ->
+                            scope.launch {
+                                container.updateSettings { it.copy(lastNotifiedAppVersion = info.version) }
+                            }
+                        }
+                        appUpdate = null
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        }
+                    },
+                )
                 if (!settings.adultConfirmed || !settings.onboarded) {
                     OnboardingScreen(
                         onComplete = { dim ->
@@ -195,6 +253,8 @@ private fun ParkRoot(container: AppContainer) {
                     onOpenSubscriptions = { pushUnique(Route.Subscriptions) },
                     onOpenStorage = { pushUnique(Route.Storage) },
                     onOpenBackup = { pushUnique(Route.Backup) },
+                    onOpenTavern = { pushUnique(Route.Tavern) },
+                    onOpenReverseSearch = { pushUnique(Route.ReverseSearch()) },
                 )
             }
 
@@ -214,9 +274,47 @@ private fun ParkRoot(container: AppContainer) {
                         pushUnique(Route.Search(sk, kw, filters))
                     },
                     onOpenDetail = { sk, wid -> pushUnique(Route.Detail(sk, wid)) },
+                    onOpenVideo = { sk, wid, t -> pushUnique(Route.Video(sk, wid, t)) },
+                    onOpenNovel = { sk, wid, ch, t -> pushUnique(Route.Novel(sk, wid, ch, t)) },
+                    onOpenVoice = { sk, wid, t -> pushUnique(Route.Voice(sk, wid, t)) },
+                    onOpenAuthorWorks = { sk, author, keyword, filters ->
+                        pushUnique(Route.AuthorWorks(sk, author, keyword, filters))
+                    },
                 )
             }
 
+            entry<Route.Voice>(swipeDismiss = NavSwipeDirection.LeftToRight) { route ->
+                VoiceScreen(
+                    sourceKey = route.sourceKey,
+                    workId = route.workId,
+                    title = route.title,
+                    container = container,
+                    onBack = { pop() },
+                )
+            }
+
+            entry<Route.Video>(swipeDismiss = NavSwipeDirection.LeftToRight) { route ->
+                VideoPlayerScreen(
+                    sourceKey = route.sourceKey,
+                    workId = route.workId,
+                    title = route.title,
+                    container = container,
+                    onBack = { pop() },
+                    onOpenVerify = { sk, url -> pushUnique(Route.WebVerify(sk, url, false)) },
+                )
+            }
+
+            entry<Route.Novel>(swipeDismiss = NavSwipeDirection.LeftToRight) { route ->
+                NovelReaderScreen(
+                    sourceKey = route.sourceKey,
+                    workId = route.workId,
+                    chapterId = route.chapterId,
+                    title = route.title,
+                    container = container,
+                    onBack = { pop() },
+                    onOpenVerify = { sk, url -> pushUnique(Route.WebVerify(sk, url, false)) },
+                )
+            }
             entry<Route.Reader>(swipeDismiss = NavSwipeDirection.LeftToRight) { route ->
                 ReaderScreen(
                     sourceKey = route.sourceKey,
@@ -288,7 +386,56 @@ private fun ParkRoot(container: AppContainer) {
                     onOpenCategoryManage = { pushUnique(Route.CategoryManage) },
                     onOpenDomainOrder = { pushUnique(Route.DomainOrder) },
                     onOpenLogs = { pushUnique(Route.Logs) },
+                    onOpenDictionary = { pushUnique(Route.Dictionary) },
                 )
+            }
+
+            entry<Route.Dictionary>(swipeDismiss = NavSwipeDirection.LeftToRight) {
+                DictionaryScreen(container = container, onBack = { pop() })
+            }
+
+            entry<Route.ReverseSearch>(swipeDismiss = NavSwipeDirection.LeftToRight) {
+                ReverseSearchScreen(container = container, onBack = { pop() })
+            }
+
+            entry<Route.AuthorWorks>(swipeDismiss = NavSwipeDirection.LeftToRight) { route ->
+                AuthorWorksScreen(
+                    sourceKey = route.sourceKey,
+                    author = route.author,
+                    keyword = route.keyword,
+                    filtersJson = route.filtersJson,
+                    container = container,
+                    onBack = { pop() },
+                    onOpenDetail = { sk, wid -> pushUnique(Route.Detail(sk, wid)) },
+                    onOpenPlaylist = { ids, start, title ->
+                        pushUnique(Route.Playlist(route.sourceKey, ids, start, title))
+                    },
+                    onOpenVerify = { sk, url -> pushUnique(Route.WebVerify(sk, url, false)) },
+                )
+            }
+
+            entry<Route.Playlist>(swipeDismiss = NavSwipeDirection.LeftToRight) { route ->
+                PlaylistPlayerScreen(
+                    sourceKey = route.sourceKey,
+                    ids = route.ids,
+                    startIndex = route.startIndex,
+                    title = route.title,
+                    container = container,
+                    onBack = { pop() },
+                    onOpenVerify = { sk, url -> pushUnique(Route.WebVerify(sk, url, false)) },
+                )
+            }
+
+            entry<Route.Tavern>(swipeDismiss = NavSwipeDirection.LeftToRight) {
+                TavernScreen(
+                    container = container,
+                    onBack = { pop() },
+                    onOpenChat = { id, title -> pushUnique(Route.TavernChat(id, title)) },
+                )
+            }
+
+            entry<Route.TavernChat>(swipeDismiss = NavSwipeDirection.LeftToRight) { route ->
+                TavernChatScreen(characterId = route.characterId, container = container, onBack = { pop() })
             }
 
             entry<Route.CategoryManage>(swipeDismiss = NavSwipeDirection.LeftToRight) {
@@ -362,6 +509,8 @@ private fun ParkAppShell(
     onOpenSubscriptions: () -> Unit,
     onOpenStorage: () -> Unit,
     onOpenBackup: () -> Unit,
+    onOpenTavern: () -> Unit,
+    onOpenReverseSearch: () -> Unit,
 ) {
     val settings by container.settings.collectAsState()
     val tabs = remember { MainTab.entries.toList() }
@@ -467,6 +616,8 @@ private fun ParkAppShell(
                             onOpenSubscriptions = onOpenSubscriptions,
                             onOpenStorage = onOpenStorage,
                             onOpenBackup = onOpenBackup,
+                            onOpenTavern = onOpenTavern,
+                            onOpenReverseSearch = onOpenReverseSearch,
                         )
                     }
                 }
@@ -529,6 +680,8 @@ private fun ParkAppShell(
                             onOpenSubscriptions = onOpenSubscriptions,
                             onOpenStorage = onOpenStorage,
                             onOpenBackup = onOpenBackup,
+                            onOpenTavern = onOpenTavern,
+                            onOpenReverseSearch = onOpenReverseSearch,
                         )
                     }
                 }
@@ -555,6 +708,8 @@ private fun MainPagerContent(
     onOpenSubscriptions: () -> Unit,
     onOpenStorage: () -> Unit,
     onOpenBackup: () -> Unit,
+    onOpenTavern: () -> Unit,
+    onOpenReverseSearch: () -> Unit,
 ) {
     HorizontalPager(
         state = pagerState,
@@ -574,6 +729,7 @@ private fun MainPagerContent(
                 onOpenHistory = onOpenHistory,
                 onOpenSource = onOpenSource,
                 onOpenDetail = onOpenDetail,
+                onOpenReverseSearch = onOpenReverseSearch,
             )
             MainTab.SHELF -> ShelfScreen(
                 container = container,
@@ -597,6 +753,7 @@ private fun MainPagerContent(
                 onOpenSubscriptions = onOpenSubscriptions,
                 onOpenStorage = onOpenStorage,
                 onOpenBackup = onOpenBackup,
+                onOpenTavern = onOpenTavern,
             )
         }
     }
@@ -638,3 +795,8 @@ private fun IncognitoBanner(onDisable: () -> Unit) {
         )
     }
 }
+
+
+
+
+

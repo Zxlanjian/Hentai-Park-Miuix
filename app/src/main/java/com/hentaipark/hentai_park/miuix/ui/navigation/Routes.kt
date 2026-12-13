@@ -23,6 +23,27 @@ sealed interface Route : NavKey {
     data class SourceBrowse(val sourceKey: String) : Route
 
     @Serializable
+    data class Voice(
+        val sourceKey: String,
+        val workId: String,
+        val title: String = "",
+    ) : Route
+
+    data class Video(
+        val sourceKey: String,
+        val workId: String,
+        val title: String = "",
+    ) : Route
+
+    @Serializable
+    data class Novel(
+        val sourceKey: String,
+        val workId: String,
+        val chapterId: String? = null,
+        val title: String = "",
+    ) : Route
+
+    @Serializable
     data class Search(
         val sourceKey: String? = null,
         val initialKeyword: String = "",
@@ -71,6 +92,31 @@ sealed interface Route : NavKey {
 
     @Serializable
     data object Logs : Route
+
+    @Serializable
+    data object Dictionary : Route
+
+    @Serializable
+    data object Tavern : Route
+
+    @Serializable
+    data class TavernChat(val characterId: String, val title: String = "") : Route
+
+    data class ReverseSearch(val unused: Unit = Unit) : Route
+
+    data class AuthorWorks(
+        val sourceKey: String,
+        val author: String,
+        val keyword: String = "",
+        val filtersJson: String? = null,
+    ) : Route
+
+    data class Playlist(
+        val sourceKey: String,
+        val ids: List<String>,
+        val startIndex: Int = 0,
+        val title: String = "",
+    ) : Route
 }
 
 enum class MainTab(val title: String) {
@@ -79,3 +125,4 @@ enum class MainTab(val title: String) {
     DOWNLOADS("下载"),
     ME("我的"),
 }
+

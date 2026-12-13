@@ -35,6 +35,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -51,6 +52,7 @@ import com.hentaipark.hentai_park.miuix.model.AuthorFavorite
 import com.hentaipark.hentai_park.miuix.model.CommentItem
 import com.hentaipark.hentai_park.miuix.model.HistoryRecord
 import com.hentaipark.hentai_park.miuix.model.WorkDetail
+import com.hentaipark.hentai_park.miuix.ui.components.GameResourcesDialog
 import com.hentaipark.hentai_park.miuix.ui.components.ParkConfirmationAction
 import com.hentaipark.hentai_park.miuix.ui.components.ParkAdaptiveTopBar
 import com.hentaipark.hentai_park.miuix.ui.components.ParkBarIconButton
@@ -99,6 +101,16 @@ fun DetailScreen(
     container: AppContainer,
     onBack: () -> Unit,
     onOpenReader: (sourceKey: String, workId: String, chapterId: String?, title: String) -> Unit,
+    onOpenVideo: (sourceKey: String, workId: String, title: String) -> Unit = { _, _, _ -> },
+    onOpenNovel: (sourceKey: String, workId: String, chapterId: String?, title: String) -> Unit = { _, _, _, _ -> },
+    onOpenVoice: (sourceKey: String, workId: String, title: String) -> Unit = { _, _, _ -> },
+    onOpenAuthorWorks: (
+        sourceKey: String,
+        author: String,
+        keyword: String,
+        filtersJson: String?,
+    ) -> Unit = { _, _, _, _ -> },
+
     onOpenSource: (String) -> Unit,
     onOpenSearch: (sourceKey: String, keyword: String, filtersJson: String?) -> Unit,
     onOpenDetail: (String, String) -> Unit,
@@ -106,6 +118,7 @@ fun DetailScreen(
     val settings by container.settings.collectAsState()
     val libraryDoc by container.library.collectAsState()
     val authorFavDoc by container.authorFavorites.collectAsState()
+    val historyDoc by container.history.collectAsState()
     val scope = rememberCoroutineScope()
 
     val sourceEntry = remember(sourceKey) { container.findSource(sourceKey) }
@@ -116,7 +129,12 @@ fun DetailScreen(
     var showCommentsSheet by remember { mutableStateOf(false) }
     var comments by remember { mutableStateOf<List<CommentItem>>(emptyList()) }
     var commentsLoading by remember { mutableStateOf(false) }
+    var commentsPage by remember { mutableIntStateOf(1) }
+    var commentsHasMore by remember { mutableStateOf(false) }
+    var commentsLoadingMore by remember { mutableStateOf(false) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
+    var gameCapable by remember(sourceKey) { mutableStateOf(false) }
+    var showGameResources by remember { mutableStateOf(false) }
 
     val scrollBehavior = MiuixScrollBehavior()
     val listState = rememberLazyListState()
@@ -126,6 +144,12 @@ fun DetailScreen(
         derivedStateOf {
             listState.canScrollBackward || scrollBehavior.state.overscrollOffset < -1f
         }
+    }
+
+    LaunchedEffect(sourceKey) {
+        gameCapable = runCatching {
+            container.jsEngine.cachedManifest(sourceKey)?.capabilities?.resolveGameResource == true
+        }.getOrDefault(false)
     }
 
     fun loadDetail() {
@@ -151,6 +175,34 @@ fun DetailScreen(
 
     LaunchedEffect(sourceKey, workId, accountRevision) {
         loadDetail()
+    }
+
+    fun loadComments(page: Int, append: Boolean) {
+        val entry = sourceEntry ?: return
+        val work = detail ?: return
+        if (append) {
+            commentsLoadingMore = true
+        } else {
+            commentsLoading = true
+        }
+        scope.launch {
+            runCatching {
+                container.jsEngine.comments(work.sourceKey, entry.file, work.id, page)
+            }.onSuccess { page_ ->
+                comments = if (append) comments + page_ else page_
+                commentsPage = page
+                commentsHasMore = page_.isNotEmpty()
+            }.onFailure { err ->
+                if (append) {
+                    statusBanner = "加载更多评论失败：${err.message}"
+                    commentsHasMore = false
+                } else {
+                    comments = emptyList()
+                }
+            }
+            commentsLoading = false
+            commentsLoadingMore = false
+        }
     }
 
     val isFavorited = remember(libraryDoc.works, sourceKey, workId) {
@@ -242,6 +294,10 @@ fun DetailScreen(
                     val d = detail!!
                     val chapters = if (reverseChapters) d.chapters.reversed() else d.chapters
                     val startChapterId = d.singleChapterId ?: d.chapters.firstOrNull()?.id
+                    val resumeChapterId = remember(historyDoc.records, sourceKey, workId) {
+                        historyDoc.records.firstOrNull { it.sourceKey == sourceKey && it.id == workId }?.chapterId
+                    }
+                    val effectiveChapterId = resumeChapterId ?: startChapterId
 
                     LazyColumn(
                         state = listState,
@@ -332,6 +388,79 @@ fun DetailScreen(
                             }
                         }
 
+                        if (gameCapable) {
+                            item(key = "games") {
+                                Card(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp)
+                                        .padding(bottom = 12.dp),
+                                    insideMargin = PaddingValues(14.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                                        ) {
+                                            Text(
+                                                text = "游戏资源",
+                                                style = MiuixTheme.textStyles.subtitle,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                            Text(
+                                                text = "插件提供了该作品的网盘或直链资源，可查看版本、平台、提取码与解压密码。",
+                                                style = MiuixTheme.textStyles.footnote1,
+                                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                            )
+                                        }
+                                        TextButton(text = "查看", onClick = { showGameResources = true })
+                                    }
+                                }
+                            }
+                        }
+
+                        if (d.voiceRoot != null) {
+                            item(key = "voice") {
+                                Card(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp)
+                                        .padding(bottom = 12.dp),
+                                    insideMargin = PaddingValues(14.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                                        ) {
+                                            Text(
+                                                text = "语音与视频目录",
+                                                style = MiuixTheme.textStyles.subtitle,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                            Text(
+                                                text = "按插件提供的目录浏览音声、字幕与视频片段，可直接播放。",
+                                                style = MiuixTheme.textStyles.footnote1,
+                                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                            )
+                                        }
+                                        TextButton(
+                                            text = "查看",
+                                            onClick = { onOpenVoice(d.sourceKey, d.id, d.title) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         // Action Bar (Primary Read + Favorite + Download + Comments)
                         item(key = "actions") {
                             Row(
@@ -352,11 +481,16 @@ fun DetailScreen(
                                                     title = d.title,
                                                     cover = d.cover,
                                                     coverAspect = d.coverAspect,
-                                                    chapterId = startChapterId,
+                                                    chapterId = effectiveChapterId,
                                                 ),
                                             )
                                         }
-                                        onOpenReader(d.sourceKey, d.id, startChapterId, d.title)
+                                        when {
+                                            d.type == "video" -> onOpenVideo(d.sourceKey, d.id, d.title)
+                                            d.type == "novel" ->
+                                                onOpenNovel(d.sourceKey, d.id, effectiveChapterId, d.title)
+                                            else -> onOpenReader(d.sourceKey, d.id, effectiveChapterId, d.title)
+                                        }
                                     },
                                     colors = ButtonDefaults.buttonColorsPrimary(),
                                     modifier = Modifier.weight(1f),
@@ -372,7 +506,11 @@ fun DetailScreen(
                                             tint = MiuixTheme.colorScheme.onPrimary,
                                         )
                                         Text(
-                                            text = "开始阅读",
+                                            text = when {
+                                                d.type == "video" -> "立即播放"
+                                                resumeChapterId != null -> "继续阅读"
+                                                else -> "开始阅读"
+                                            },
                                             color = MiuixTheme.colorScheme.onPrimary,
                                         )
                                     }
@@ -414,9 +552,23 @@ fun DetailScreen(
                                     IconButton(
                                         onClick = {
                                             val entry = sourceEntry ?: return@IconButton
-                                            statusBanner = "正在解析章节并加入下载…"
+                                            statusBanner = "正在解析下载内容…"
                                             scope.launch {
                                                 runCatching {
+                                                    if (d.type == "video") {
+                                                        val sources = container.jsEngine.videos(d.sourceKey, entry.file, d.id)
+                                                        val v = sources.firstOrNull() ?: error("没有可下载的视频源")
+                                                        container.enqueueVideoDownload(
+                                                            sourceKey = d.sourceKey,
+                                                            workId = d.id,
+                                                            title = d.title,
+                                                            cover = d.cover,
+                                                            url = v.url,
+                                                            headers = v.headers.ifEmpty { d.imageHeaders },
+                                                            label = v.label.ifBlank { v.quality }.ifBlank { "video" },
+                                                        )
+                                                        return@runCatching
+                                                    }
                                                     val pages = container.jsEngine.chapter(
                                                         d.sourceKey,
                                                         entry.file,
@@ -458,18 +610,9 @@ fun DetailScreen(
                                     IconButton(
                                         onClick = {
                                             showCommentsSheet = true
-                                            val entry = sourceEntry ?: return@IconButton
-                                            commentsLoading = true
-                                            scope.launch {
-                                                runCatching {
-                                                    container.jsEngine.comments(d.sourceKey, entry.file, d.id, 1)
-                                                }.onSuccess {
-                                                    comments = it
-                                                    commentsLoading = false
-                                                }.onFailure {
-                                                    commentsLoading = false
-                                                }
-                                            }
+                                            commentsPage = 1
+                                            commentsHasMore = false
+                                            loadComments(1, append = false)
                                         },
                                     ) {
                                         Icon(
@@ -502,8 +645,9 @@ fun DetailScreen(
                                                 ParkTagPill(
                                                     text = authorName,
                                                     onClick = {
-                                                        onOpenSearch(
+                                                        onOpenAuthorWorks(
                                                             sourceKey,
+                                                            authorName,
                                                             d.authorSearch?.keyword?.ifBlank { authorName } ?: authorName,
                                                             d.authorSearch?.filters?.toString(),
                                                         )
@@ -691,6 +835,16 @@ fun DetailScreen(
         }
     }
 
+    if (showGameResources) {
+        GameResourcesDialog(
+            container = container,
+            sourceKey = sourceKey,
+            scriptPath = sourceEntry?.file.orEmpty(),
+            workId = workId,
+            onDismiss = { showGameResources = false },
+        )
+    }
+
     GlassBottomSheet(
         show = showCommentsSheet,
         onDismissRequest = { showCommentsSheet = false },
@@ -762,7 +916,31 @@ fun DetailScreen(
                         }
                     }
                 }
+
+                if (commentsHasMore) {
+                    item(key = "comments_more") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (commentsLoadingMore) {
+                                InfiniteProgressIndicator()
+                            } else {
+                                TextButton(
+                                    text = "加载更多评论",
+                                    onClick = { loadComments(commentsPage + 1, append = true) },
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 }
+
+
+
+

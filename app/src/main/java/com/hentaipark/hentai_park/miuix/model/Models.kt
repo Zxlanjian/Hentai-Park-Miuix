@@ -109,6 +109,10 @@ data class SourceCapabilities(
     val random: Boolean = false,
     val interaction: Boolean = false,
     val subscription: Boolean = false,
+    val liveChat: Boolean = false,
+    val gameResources: Boolean = false,
+    val resolveGameResource: Boolean = false,
+    val reverseSearch: Boolean = false,
 )
 
 @Serializable
@@ -268,6 +272,7 @@ data class WorkDetail(
     val subtitle: String? = null,
     val cover: String? = null,
     val coverAspect: Double = 0.72,
+    val type: String = "comic",
     val url: String? = null,
     val description: String? = null,
     val category: String? = null,
@@ -289,6 +294,15 @@ data class WorkDetail(
     val related: List<WorkItem> = emptyList(),
     val commentsCount: Int? = null,
     val imageHeaders: Map<String, String> = emptyMap(),
+    val voiceRoot: VoiceNodeEntry? = null,
+)
+
+@Serializable
+data class VoiceNodeEntry(
+    val id: String,
+    val name: String = "",
+    val type: String = "directory",
+    val subtitleIds: List<String> = emptyList(),
 )
 
 @Serializable
@@ -317,6 +331,13 @@ data class CommentItem(
     val content: String = "",
     val time: String? = null,
     val likes: Int? = null,
+)
+
+@Serializable
+data class MagnetResource(
+    val title: String = "",
+    val size: String? = null,
+    val magnet: String? = null,
 )
 
 @Serializable
@@ -441,6 +462,8 @@ data class SubscriptionItem(
     val dimension: String = "posts",
     val enabled: Boolean = true,
     val notify: Boolean = true,
+    val seenIds: List<String> = emptyList(),
+    val lastChecked: Long = 0L,
 )
 
 @Serializable
@@ -507,6 +530,9 @@ data class AppSettingsData(
     // 阅读与短视频
     val readerMode: Int = 0, // 0=条漫纵向, 1=LTR翻页, 2=RTL日漫翻页
     val keepScreenOn: Boolean = true,
+    val dictionaryWords: List<String> = emptyList(),
+    val novelFontSize: Int = 18,
+    val novelLineHeight: Float = 1.8f,
     val volumeKeyPaging: Boolean = true,
     val tapToPage: Boolean = true,
     val preloadPages: Int = 4,
@@ -523,6 +549,7 @@ data class AppSettingsData(
     val downloadWifiOnly: Boolean = false,
     val autoDownloadNew: Boolean = false,
     val deleteAfterRead: Boolean = false,
+    val pdfPagesPerFile: Int = 0,
     val downloadSiteConcurrency: Int = 3,
     val downloadTaskConcurrency: Int = 1,
     val downloadConcurrency: Int = 3,
@@ -551,12 +578,18 @@ data class AppSettingsData(
     val subscriptionUpdateHours: Int = 6,
     val subscriptionNotifications: Boolean = false,
     val subscriptionNotificationPreview: Boolean = false,
+    val lastSubscriptionCheck: Long = 0L,
 
     // 内容过滤
     val blockedTags: List<String> = emptyList(),
     val blockedWorks: Map<String, String> = emptyMap(),
     val blockedAuthors: Map<String, String> = emptyMap(),
     val blockPresets: Map<String, BlockPresetState> = emptyMap(),
+
+    // 酒馆（AI 角色扮演）
+    val tavernBaseUrl: String = "https://api.openai.com/v1",
+    val tavernApiKey: String = "",
+    val tavernModel: String = "gpt-4o-mini",
 
     // 站点、更新与备份
     val homeDimension: String = "all", // all, twoD, threeD
@@ -565,6 +598,7 @@ data class AppSettingsData(
     val disabledOfficialSources: List<String> = emptyList(),
     val autoSourceUpdates: Boolean = true,
     val autoAppUpdates: Boolean = true,
+    val lastNotifiedAppVersion: String = "",
     val lastSourceUpdate: Long = 0L,
     val autoBackupHours: Int = 24, // 0, 12, 24, 72, 168
     val autoBackupKeep: Int = 3,   // 1, 2, 3, 5, 10
@@ -573,6 +607,14 @@ data class AppSettingsData(
     val persistentLogging: Boolean = false,
     val logRedacted: Boolean = true,
     val searchHistory: List<String> = emptyList(),
+    // 图片反搜历史：filesDir/reverse_history 下的文件名，新的在前
+    val reverseHistory: List<String> = emptyList(),
+
+    /** 作者连播进度：键为 `sourceKey|作者`，值为上次播放到的作品序号。 */
+    val playlistProgress: Map<String, Int> = emptyMap(),
+
+    /** 用户通过 SAF 选定的导出目录（下载目录自定义），为空时只用内部目录。 */
+    val downloadDirectory: String? = null,
     val sourceSettings: Map<String, Map<String, String>> = emptyMap(),
 )
 
@@ -584,3 +626,6 @@ enum class AccentPreset(val label: String, val colorLong: Long) {
     PLUM("梅紫", 0xFF8A5C9E),
     SAKURA("樱粉", 0xFFC25878),
 }
+
+
+

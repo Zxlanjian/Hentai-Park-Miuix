@@ -105,5 +105,11 @@ dependencies {
     implementation("io.coil-kt.coil3:coil-compose:3.7.0")
     implementation("io.coil-kt.coil3:coil-network-okhttp:3.7.0")
 
+    // Media3 ExoPlayer for video sources (HLS + direct links with headers)
+    implementation("androidx.media3:media3-exoplayer:1.9.2")
+    implementation("androidx.media3:media3-exoplayer-hls:1.9.2")
+    implementation("androidx.media3:media3-ui:1.9.2")
+    implementation("androidx.documentfile:documentfile:1.0.0")
+
     testImplementation("junit:junit:4.13.2")
 }
