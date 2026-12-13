@@ -65,6 +65,7 @@ import com.hentaipark.hentai_park.miuix.ui.screens.RankingsScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.NovelReaderScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.ReaderScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.VideoPlayerScreen
+import com.hentaipark.hentai_park.miuix.ui.screens.VoiceScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.SearchScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.SettingsDetailScreen
 import com.hentaipark.hentai_park.miuix.ui.screens.DictionaryScreen
@@ -271,6 +272,17 @@ private fun ParkRoot(container: AppContainer) {
                     onOpenDetail = { sk, wid -> pushUnique(Route.Detail(sk, wid)) },
                     onOpenVideo = { sk, wid, t -> pushUnique(Route.Video(sk, wid, t)) },
                     onOpenNovel = { sk, wid, ch, t -> pushUnique(Route.Novel(sk, wid, ch, t)) },
+                    onOpenVoice = { sk, wid, t -> pushUnique(Route.Voice(sk, wid, t)) },
+                )
+            }
+
+            entry<Route.Voice>(swipeDismiss = NavSwipeDirection.LeftToRight) { route ->
+                VoiceScreen(
+                    sourceKey = route.sourceKey,
+                    workId = route.workId,
+                    title = route.title,
+                    container = container,
+                    onBack = { pop() },
                 )
             }
 

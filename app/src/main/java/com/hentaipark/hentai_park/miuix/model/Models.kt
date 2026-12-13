@@ -110,6 +110,8 @@ data class SourceCapabilities(
     val interaction: Boolean = false,
     val subscription: Boolean = false,
     val liveChat: Boolean = false,
+    val gameResources: Boolean = false,
+    val resolveGameResource: Boolean = false,
 )
 
 @Serializable
@@ -291,6 +293,15 @@ data class WorkDetail(
     val related: List<WorkItem> = emptyList(),
     val commentsCount: Int? = null,
     val imageHeaders: Map<String, String> = emptyMap(),
+    val voiceRoot: VoiceNodeEntry? = null,
+)
+
+@Serializable
+data class VoiceNodeEntry(
+    val id: String,
+    val name: String = "",
+    val type: String = "directory",
+    val subtitleIds: List<String> = emptyList(),
 )
 
 @Serializable

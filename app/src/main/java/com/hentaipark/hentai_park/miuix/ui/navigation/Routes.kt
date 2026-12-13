@@ -23,6 +23,12 @@ sealed interface Route : NavKey {
     data class SourceBrowse(val sourceKey: String) : Route
 
     @Serializable
+    data class Voice(
+        val sourceKey: String,
+        val workId: String,
+        val title: String = "",
+    ) : Route
+
     data class Video(
         val sourceKey: String,
         val workId: String,

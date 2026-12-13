@@ -428,6 +428,34 @@ class JsSourceEngine(
         return parseWorkPage(value, key, manifest.imageHeaders, page)
     }
 
+    suspend fun gameResources(key: String, scriptPath: String, workId: String): JsonArray =
+        invoke(key, scriptPath, "gameResources", listOf(JsonPrimitive(workId))) as? JsonArray ?: JsonArray(emptyList())
+
+    suspend fun resolveGameResource(
+        key: String,
+        scriptPath: String,
+        workId: String,
+        resourceId: String,
+        channelId: String,
+    ): JsonObject = invoke(
+        key,
+        scriptPath,
+        "resolveGameResource",
+        listOf(JsonPrimitive(workId), JsonPrimitive(resourceId), JsonPrimitive(channelId)),
+    ).jsonObject
+
+    suspend fun voiceResource(
+        key: String,
+        scriptPath: String,
+        workId: String,
+        nodeId: String,
+    ): JsonObject = invoke(
+        key,
+        scriptPath,
+        "voiceResource",
+        listOf(JsonPrimitive(workId), JsonPrimitive(nodeId)),
+    ).jsonObject
+
     suspend fun thumbnails(key: String, scriptPath: String, workId: String, page: Int): List<String> {
         val value = invoke(key, scriptPath, "thumbnails", listOf(JsonPrimitive(workId), JsonPrimitive(page)))
         val arr = (value as? JsonArray)
@@ -981,6 +1009,8 @@ class JsSourceEngine(
             interaction = capsObj?.get("interaction")?.jsonPrimitive?.booleanOrNull ?: false,
             subscription = capsObj?.get("subscription")?.jsonPrimitive?.booleanOrNull ?: false,
             liveChat = capsObj?.get("liveChat")?.jsonPrimitive?.booleanOrNull ?: false,
+            gameResources = capsObj?.get("gameResources")?.jsonPrimitive?.booleanOrNull ?: false,
+            resolveGameResource = capsObj?.get("resolveGameResource")?.jsonPrimitive?.booleanOrNull ?: false,
         )
 
         return SourceManifest(

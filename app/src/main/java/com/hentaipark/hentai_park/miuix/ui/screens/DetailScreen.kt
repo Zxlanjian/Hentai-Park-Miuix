@@ -52,6 +52,7 @@ import com.hentaipark.hentai_park.miuix.model.AuthorFavorite
 import com.hentaipark.hentai_park.miuix.model.CommentItem
 import com.hentaipark.hentai_park.miuix.model.HistoryRecord
 import com.hentaipark.hentai_park.miuix.model.WorkDetail
+import com.hentaipark.hentai_park.miuix.ui.components.GameResourcesDialog
 import com.hentaipark.hentai_park.miuix.ui.components.ParkConfirmationAction
 import com.hentaipark.hentai_park.miuix.ui.components.ParkAdaptiveTopBar
 import com.hentaipark.hentai_park.miuix.ui.components.ParkBarIconButton
@@ -102,6 +103,7 @@ fun DetailScreen(
     onOpenReader: (sourceKey: String, workId: String, chapterId: String?, title: String) -> Unit,
     onOpenVideo: (sourceKey: String, workId: String, title: String) -> Unit = { _, _, _ -> },
     onOpenNovel: (sourceKey: String, workId: String, chapterId: String?, title: String) -> Unit = { _, _, _, _ -> },
+    onOpenVoice: (sourceKey: String, workId: String, title: String) -> Unit = { _, _, _ -> },
 
     onOpenSource: (String) -> Unit,
     onOpenSearch: (sourceKey: String, keyword: String, filtersJson: String?) -> Unit,
@@ -125,6 +127,8 @@ fun DetailScreen(
     var commentsHasMore by remember { mutableStateOf(false) }
     var commentsLoadingMore by remember { mutableStateOf(false) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
+    var gameCapable by remember(sourceKey) { mutableStateOf(false) }
+    var showGameResources by remember { mutableStateOf(false) }
 
     val scrollBehavior = MiuixScrollBehavior()
     val listState = rememberLazyListState()
@@ -134,6 +138,12 @@ fun DetailScreen(
         derivedStateOf {
             listState.canScrollBackward || scrollBehavior.state.overscrollOffset < -1f
         }
+    }
+
+    LaunchedEffect(sourceKey) {
+        gameCapable = runCatching {
+            container.jsEngine.cachedManifest(sourceKey)?.capabilities?.resolveGameResource == true
+        }.getOrDefault(false)
     }
 
     fun loadDetail() {
@@ -367,6 +377,79 @@ fun DetailScreen(
                                                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                             )
                                         }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (gameCapable) {
+                            item(key = "games") {
+                                Card(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp)
+                                        .padding(bottom = 12.dp),
+                                    insideMargin = PaddingValues(14.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                                        ) {
+                                            Text(
+                                                text = "游戏资源",
+                                                style = MiuixTheme.textStyles.subtitle,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                            Text(
+                                                text = "插件提供了该作品的网盘或直链资源，可查看版本、平台、提取码与解压密码。",
+                                                style = MiuixTheme.textStyles.footnote1,
+                                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                            )
+                                        }
+                                        TextButton(text = "查看", onClick = { showGameResources = true })
+                                    }
+                                }
+                            }
+                        }
+
+                        if (d.voiceRoot != null) {
+                            item(key = "voice") {
+                                Card(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp)
+                                        .padding(bottom = 12.dp),
+                                    insideMargin = PaddingValues(14.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                                        ) {
+                                            Text(
+                                                text = "语音与视频目录",
+                                                style = MiuixTheme.textStyles.subtitle,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                            Text(
+                                                text = "按插件提供的目录浏览音声、字幕与视频片段，可直接播放。",
+                                                style = MiuixTheme.textStyles.footnote1,
+                                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                            )
+                                        }
+                                        TextButton(
+                                            text = "查看",
+                                            onClick = { onOpenVoice(d.sourceKey, d.id, d.title) },
+                                        )
                                     }
                                 }
                             }
@@ -743,6 +826,16 @@ fun DetailScreen(
                 }
             }
         }
+    }
+
+    if (showGameResources) {
+        GameResourcesDialog(
+            container = container,
+            sourceKey = sourceKey,
+            scriptPath = sourceEntry?.file.orEmpty(),
+            workId = workId,
+            onDismiss = { showGameResources = false },
+        )
     }
 
     GlassBottomSheet(
